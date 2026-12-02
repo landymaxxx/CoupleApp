@@ -5,6 +5,7 @@ import {
   Modal,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   TouchableOpacity,
@@ -21,6 +22,7 @@ import {
   normalizeBaseUrl,
   saveAIConfig,
 } from '../lib/ai';
+import { SearchProvider, searchWeb } from '../lib/web';
 
 interface AISettingsModalProps {
   visible: boolean;
@@ -30,12 +32,25 @@ interface AISettingsModalProps {
 const BASE_URL_PLACEHOLDER = 'https://api.openai.com/v1';
 const MODEL_PLACEHOLDER = 'gpt-4o-mini';
 
+const PROVIDER_OPTIONS: { id: SearchProvider; label: string }[] = [
+  { id: 'auto', label: 'Tự động' },
+  { id: 'tavily', label: 'Tavily' },
+  { id: 'brave', label: 'Brave' },
+  { id: 'serper', label: 'Serper' },
+];
+
 export default function AISettingsModal({ visible, onClose }: AISettingsModalProps) {
   const [baseUrl, setBaseUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [model, setModel] = useState('');
   const [systemPrompt, setSystemPrompt] = useState(DEFAULT_SYSTEM_PROMPT);
   const [proxyUrl, setProxyUrl] = useState('');
+
+  const [webEnabled, setWebEnabled] = useState(false);
+  const [searchProvider, setSearchProvider] = useState<SearchProvider>('auto');
+  const [searchApiKey, setSearchApiKey] = useState('');
+  const [webMaxResults, setWebMaxResults] = useState('5');
+  const [testingWeb, setTestingWeb] = useState(false);
 
   const [showKey, setShowKey] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -57,6 +72,10 @@ export default function AISettingsModal({ visible, onClose }: AISettingsModalPro
     model: model.trim(),
     systemPrompt: systemPrompt.trim() || DEFAULT_SYSTEM_PROMPT,
     proxyUrl: proxyUrl.trim(),
+    webEnabled,
+    searchProvider,
+    searchApiKey: searchApiKey.trim(),
+    webMaxResults: Math.min(Math.max(Number(webMaxResults) || 5, 1), 10),
   });
 
   useEffect(() => {
@@ -71,6 +90,10 @@ export default function AISettingsModal({ visible, onClose }: AISettingsModalPro
         setModel(cfg.model || '');
         setSystemPrompt(cfg.systemPrompt || DEFAULT_SYSTEM_PROMPT);
         setProxyUrl(cfg.proxyUrl || '');
+        setWebEnabled(!!cfg.webEnabled);
+        setSearchProvider(cfg.searchProvider || 'auto');
+        setSearchApiKey(cfg.searchApiKey || '');
+        setWebMaxResults(String(cfg.webMaxResults ?? 5));
       } catch (error: any) {
         Alert.alert('Lỗi', error?.message ?? 'Không đọc được cấu hình.');
       }
@@ -129,6 +152,35 @@ export default function AISettingsModal({ visible, onClose }: AISettingsModalPro
       Alert.alert('Lỗi lưu cấu hình', error?.message ?? 'Lỗi không xác định.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleTestWeb = async () => {
+    setTestingWeb(true);
+    try {
+      const results = await searchWeb('tin tức Việt Nam hôm nay', {
+        provider: searchProvider,
+        apiKey: searchApiKey.trim(),
+        maxResults: Math.min(Math.max(Number(webMaxResults) || 5, 1), 10),
+      });
+      if (results.length === 0) {
+        Alert.alert(
+          'Không có kết quả',
+          'Nguồn tìm kiếm trả về rỗng. Thử lại, hoặc chọn provider có API key.'
+        );
+      } else {
+        Alert.alert(
+          `Tra cứu OK ✅ (${results.length} kết quả)`,
+          results
+            .slice(0, 3)
+            .map((r, i) => `${i + 1}. ${r.title || r.url}\n${r.url}`)
+            .join('\n\n')
+        );
+      }
+    } catch (error: any) {
+      Alert.alert('Tra cứu thất bại ❌', error?.message ?? 'Lỗi không xác định.');
+    } finally {
+      setTestingWeb(false);
     }
   };
 
@@ -257,6 +309,90 @@ export default function AISettingsModal({ visible, onClose }: AISettingsModalPro
               </View>
             )}
 
+            <View style={styles.webBox}>
+              <View style={styles.webHeader}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.webTitle}>🌐 Duyệt web realtime</Text>
+                  <Text style={styles.webSub}>Bot tự tra cứu internet và trích dẫn nguồn</Text>
+                </View>
+                <Switch
+                  value={webEnabled}
+                  onValueChange={setWebEnabled}
+                  trackColor={{ false: '#DDDDDD', true: '#FF4B4B' }}
+                  thumbColor="#FFFFFF"
+                />
+              </View>
+
+              {webEnabled && (
+                <View>
+                  <Text style={styles.label}>Nguồn tìm kiếm</Text>
+                  <View style={styles.providerRow}>
+                    {PROVIDER_OPTIONS.map((opt) => (
+                      <TouchableOpacity
+                        key={opt.id}
+                        style={[
+                          styles.providerChip,
+                          searchProvider === opt.id && styles.providerChipActive,
+                        ]}
+                        onPress={() => setSearchProvider(opt.id)}
+                      >
+                        <Text
+                          style={[
+                            styles.providerChipText,
+                            searchProvider === opt.id && styles.providerChipTextActive,
+                          ]}
+                        >
+                          {opt.label}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+
+                  {searchProvider === 'auto' ? (
+                    <Text style={styles.sublabel}>
+                      Không cần key: DuckDuckGo Lite để tìm + r.jina.ai để đọc nội dung trang.
+                    </Text>
+                  ) : (
+                    <View>
+                      <Text style={styles.label}>Search API key ({searchProvider})</Text>
+                      <TextInput
+                        style={styles.input}
+                        placeholder="Dán key tìm kiếm..."
+                        placeholderTextColor="#AAA"
+                        value={searchApiKey}
+                        onChangeText={setSearchApiKey}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        secureTextEntry
+                      />
+                    </View>
+                  )}
+
+                  <Text style={styles.label}>Số kết quả tối đa (1-10)</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={webMaxResults}
+                    onChangeText={setWebMaxResults}
+                    keyboardType="number-pad"
+                    placeholder="5"
+                    placeholderTextColor="#AAA"
+                  />
+
+                  <TouchableOpacity
+                    style={[styles.secondaryBtn, testingWeb && styles.btnDisabled]}
+                    onPress={handleTestWeb}
+                    disabled={testingWeb}
+                  >
+                    {testingWeb ? (
+                      <ActivityIndicator size="small" color="#FF4B4B" />
+                    ) : (
+                      <Text style={styles.secondaryBtnText}>🔎 Thử tra cứu</Text>
+                    )}
+                  </TouchableOpacity>
+                </View>
+              )}
+            </View>
+
             <View style={styles.rowBtns}>
               <TouchableOpacity
                 style={[styles.testBtn, testing && styles.btnDisabled]}
@@ -377,6 +513,31 @@ const styles = StyleSheet.create({
   },
   secondaryBtnText: { color: '#FF4B4B', fontWeight: 'bold', fontSize: 13 },
   btnDisabled: { opacity: 0.6 },
+  webBox: {
+    marginTop: 16,
+    borderWidth: 1,
+    borderColor: '#FFE0E0',
+    backgroundColor: '#FFF8F8',
+    borderRadius: 12,
+    padding: 10,
+  },
+  webHeader: { flexDirection: 'row', alignItems: 'center' },
+  webTitle: { fontSize: 14, fontWeight: 'bold', color: '#333333' },
+  webSub: { fontSize: 11, color: '#888888', marginTop: 2 },
+  providerRow: { flexDirection: 'row', flexWrap: 'wrap' },
+  providerChip: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#EEEEEE',
+    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    marginRight: 6,
+    marginBottom: 6,
+  },
+  providerChipActive: { backgroundColor: '#FF4B4B', borderColor: '#FF4B4B' },
+  providerChipText: { fontSize: 11, color: '#555555' },
+  providerChipTextActive: { color: '#FFFFFF', fontWeight: 'bold' },
   modelBox: {
     marginTop: 10,
     borderWidth: 1,

@@ -18,7 +18,7 @@ import { onValue, push, ref, remove } from 'firebase/database';
 import { auth, db } from '../../firebase';
 import { useTheme } from '../context/ThemeContext';
 import { useUI } from '../context/UIContext';
-import { AIConfig, askAI, isConfigReady, loadAIConfig, toChatTurns } from '../lib/ai';
+import { AIConfig, askAI, askAIWithWeb, isConfigReady, loadAIConfig, toChatTurns } from '../lib/ai';
 import AISettingsModal from './AISettingsModal';
 import { UserItem } from './SearchUsersModal';
 
@@ -58,6 +58,7 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
   const [aiConfig, setAiConfig] = useState<AIConfig | null>(null);
   const [isBotTyping, setIsBotTyping] = useState(false);
+  const [isBotSearching, setIsBotSearching] = useState(false);
   const [isSettingsVisible, setIsSettingsVisible] = useState(false);
 
   const flatListRef = useRef<FlatList>(null);
@@ -228,7 +229,17 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
 
     setIsBotTyping(true);
     try {
-      const reply = await askAI(history, aiConfig as AIConfig);
+      const cfg = aiConfig as AIConfig;
+      let reply: string;
+
+      if (cfg.webEnabled) {
+        setIsBotSearching(true);
+        const answer = await askAIWithWeb(history, cfg, textToSend);
+        reply = answer.reply;
+      } else {
+        reply = await askAI(history, cfg);
+      }
+
       push(roomRef, {
         text: reply,
         createdAt: Date.now(),
@@ -243,6 +254,7 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
         isBot: true,
       });
     } finally {
+      setIsBotSearching(false);
       setIsBotTyping(false);
     }
   };
@@ -378,7 +390,9 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
                   <Text style={styles.msgAvatarText}>🤖</Text>
                 </View>
                 <View style={[styles.messageBubble, styles.otherBubble]}>
-                  <Text style={styles.typingText}>đang nhập…</Text>
+                  <Text style={styles.typingText}>
+                    {isBotSearching ? '🌐 đang tra cứu web…' : 'đang nhập…'}
+                  </Text>
                 </View>
               </View>
             ) : null

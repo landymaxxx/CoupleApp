@@ -2,6 +2,15 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { get, ref, set } from 'firebase/database';
 
 import { auth, db } from '../../firebase';
+import {
+  SearchProvider,
+  WEB_CONTEXT_SYSTEM_HINT,
+  WebSearchOptions,
+  WebSource,
+  buildWebContext,
+  extractFirstUrl,
+  readPage,
+} from './web';
 
 /**
  * Cấu hình AI dùng endpoint OpenAI-compatible.
@@ -14,6 +23,14 @@ export interface AIConfig {
   systemPrompt?: string;
   /** Tuỳ chọn: nếu điền, app gọi qua proxy và KHÔNG gửi apiKey. */
   proxyUrl?: string;
+  /** Bật duyệt web realtime cho bot. */
+  webEnabled?: boolean;
+  /** Nguồn tìm kiếm: auto (DuckDuckGo, không cần key) hoặc provider có key. */
+  searchProvider?: SearchProvider;
+  /** API key cho provider tìm kiếm (không bắt buộc). */
+  searchApiKey?: string;
+  /** Số kết quả tìm kiếm tối đa. */
+  webMaxResults?: number;
 }
 
 export interface ChatTurn {
@@ -34,6 +51,10 @@ export const EMPTY_AI_CONFIG: AIConfig = {
   model: '',
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
   proxyUrl: '',
+  webEnabled: false,
+  searchProvider: 'auto',
+  searchApiKey: '',
+  webMaxResults: 5,
 };
 
 const CACHE_PREFIX = 'ai_config_';
@@ -113,6 +134,10 @@ export async function saveAIConfig(cfg: AIConfig): Promise<AIConfig> {
     model: (cfg.model || '').trim(),
     systemPrompt: (cfg.systemPrompt || '').trim() || DEFAULT_SYSTEM_PROMPT,
     proxyUrl: (cfg.proxyUrl || '').trim().replace(/\/+$/, ''),
+    webEnabled: !!cfg.webEnabled,
+    searchProvider: cfg.searchProvider || 'auto',
+    searchApiKey: (cfg.searchApiKey || '').trim(),
+    webMaxResults: Math.min(Math.max(cfg.webMaxResults || 5, 1), 10),
   };
 
   await set(ref(db, `aiConfig/${user.uid}`), payload);
@@ -201,17 +226,25 @@ async function requestWithTimeout(url: string, init: RequestInit): Promise<Respo
  * Gọi chat completion. Trả về nội dung trả lời dạng text.
  * `modelOverride` để test nhanh một model khác mà chưa cần lưu.
  */
+export interface AskAIOptions {
+  /** Ghi đè model cho lần gọi này (không cần lưu). */
+  model?: string;
+  /** Nội dung nhét thêm vào system prompt (vd ngữ cảnh web). */
+  extraSystem?: string;
+}
+
 export async function askAI(
   history: ChatTurn[],
   cfg: AIConfig,
-  modelOverride?: string
+  opts?: AskAIOptions
 ): Promise<string> {
   if (!isConfigReady(cfg)) {
     throw new Error('Chưa cấu hình AI. Mở ⚙️ Cấu hình AI để nhập Base URL, API key và Model.');
   }
 
-  const model = (modelOverride || cfg.model || '').trim();
-  const systemPrompt = cfg.systemPrompt?.trim() || DEFAULT_SYSTEM_PROMPT;
+  const model = (opts?.model || cfg.model || '').trim();
+  const basePrompt = cfg.systemPrompt?.trim() || DEFAULT_SYSTEM_PROMPT;
+  const systemPrompt = opts?.extraSystem ? `${basePrompt}\n\n${opts.extraSystem}` : basePrompt;
   const messages: ChatTurn[] = [{ role: 'system', content: systemPrompt }, ...history];
 
   const res = await requestWithTimeout(endpoint(cfg, '/chat/completions'), {
@@ -302,6 +335,49 @@ export function toChatTurns(
     .filter((m) => typeof m?.text === 'string' && m.text.trim().length > 0)
     .slice(-limit)
     .map((m) => ({ role: m.isBot ? 'assistant' : 'user', content: m.text as string }));
+}
+
+export interface WebAnswer {
+  reply: string;
+  sources: WebSource[];
+}
+
+/**
+ * Trả lời có duyệt web realtime.
+ *
+ * - Tin nhắn có link -> đọc trực tiếp trang đó.
+ * - Không có link -> tìm kiếm theo nội dung tin nhắn rồi đọc 2 trang đầu.
+ */
+export async function askAIWithWeb(
+  history: ChatTurn[],
+  cfg: AIConfig,
+  query: string
+): Promise<WebAnswer> {
+  const opts: WebSearchOptions = {
+    provider: cfg.searchProvider ?? 'auto',
+    apiKey: cfg.searchApiKey ?? '',
+    maxResults: cfg.webMaxResults ?? 5,
+  };
+
+  let webContext = '';
+  let sources: WebSource[] = [];
+
+  const directUrl = extractFirstUrl(query);
+  if (directUrl) {
+    const page = await readPage(directUrl);
+    webContext = `NGUỒN: ${directUrl}\n${page || '(Không đọc được nội dung trang.)'}`;
+    sources = [{ title: directUrl, url: directUrl, snippet: '' }];
+  } else {
+    const result = await buildWebContext(query, opts);
+    webContext = result.content;
+    sources = result.sources;
+  }
+
+  const reply = await askAI(history, cfg, {
+    extraSystem: `${WEB_CONTEXT_SYSTEM_HINT}\n\n=== NGỮ CẢNH WEB ===\n${webContext}`,
+  });
+
+  return { reply, sources };
 }
 
 
