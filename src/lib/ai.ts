@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { get, ref, set } from 'firebase/database';
+import { get, onValue, ref, set } from 'firebase/database';
 
 import { auth, db } from '../../firebase';
 import {
@@ -31,6 +31,10 @@ export interface AIConfig {
   searchApiKey?: string;
   /** Số kết quả tìm kiếm tối đa. */
   webMaxResults?: number;
+  /** uid của người tạo cấu hình dùng chung (chỉ người này được sửa). */
+  ownerUid?: string;
+  /** Thời điểm cập nhật gần nhất. */
+  updatedAt?: number;
 }
 
 export interface ChatTurn {
@@ -58,6 +62,9 @@ export const EMPTY_AI_CONFIG: AIConfig = {
 };
 
 const CACHE_PREFIX = 'ai_config_';
+
+/** Node dùng chung cho MỌI tài khoản. */
+export const SHARED_CONFIG_PATH = 'aiConfig/shared';
 
 function cacheKey(uid: string) {
   return `${CACHE_PREFIX}${uid}`;
@@ -93,7 +100,12 @@ export function isConfigReady(cfg: AIConfig | null | undefined): boolean {
 }
 
 
-/** Đọc cấu hình: ưu tiên bản mới trên RTDB, fallback cache máy (dùng được offline). */
+/**
+ * Đọc cấu hình AI.
+ *
+ * Thứ tự: node dùng chung (`aiConfig/shared`) -> cấu hình riêng cũ (tương thích
+ * ngược) -> cache trên máy (dùng được offline).
+ */
 export async function loadAIConfig(): Promise<AIConfig | null> {
   const user = auth.currentUser;
   if (!user) return null;
@@ -107,15 +119,24 @@ export async function loadAIConfig(): Promise<AIConfig | null> {
   }
 
   try {
-    const snap = await get(ref(db, `aiConfig/${user.uid}`));
+    const snap = await get(ref(db, SHARED_CONFIG_PATH));
     if (snap.exists()) {
-      const fresh = { ...EMPTY_AI_CONFIG, ...snap.val() } as AIConfig;
+      const shared = { ...EMPTY_AI_CONFIG, ...snap.val() } as AIConfig;
       try {
-        await AsyncStorage.setItem(cacheKey(user.uid), JSON.stringify(fresh));
+        await AsyncStorage.setItem(cacheKey(user.uid), JSON.stringify(shared));
       } catch {
         // cache là tuỳ chọn
       }
-      return fresh;
+      return shared;
+    }
+  } catch {
+    // offline hoặc rules chặn -> thử tiếp
+  }
+
+  try {
+    const snap = await get(ref(db, `aiConfig/${user.uid}`));
+    if (snap.exists()) {
+      return { ...EMPTY_AI_CONFIG, ...snap.val() } as AIConfig;
     }
   } catch {
     // offline hoặc rules chặn -> dùng cache
@@ -124,9 +145,61 @@ export async function loadAIConfig(): Promise<AIConfig | null> {
   return cached;
 }
 
+/** Tài khoản duy nhất được phép đổi cấu hình AI dùng chung. */
+export const OWNER_USERNAME = 'Landy';
+
+export function isOwnerUsername(username?: string | null): boolean {
+  return (username || '').trim().toLowerCase() === OWNER_USERNAME.toLowerCase();
+}
+
+/** Tài khoản hiện tại có phải chủ cấu hình AI không (username === Landy). */
+export async function isAIAdmin(): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user) return false;
+  try {
+    const snap = await get(ref(db, `users/${user.uid}/username`));
+    return isOwnerUsername(snap.exists() ? String(snap.val()) : '');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Theo dõi cấu hình dùng chung realtime.
+ *
+ * Nhờ vậy khi chủ tài khoản đổi key/model, mọi máy khác nhận ngay.
+ */
+export function subscribeAIConfig(onConfig: (cfg: AIConfig | null) => void): () => void {
+  const user = auth.currentUser;
+  if (!user) {
+    onConfig(null);
+    return () => {};
+  }
+
+  return onValue(
+    ref(db, SHARED_CONFIG_PATH),
+    (snapshot) => {
+      if (!snapshot.exists()) return;
+      const cfg = { ...EMPTY_AI_CONFIG, ...snapshot.val() } as AIConfig;
+      AsyncStorage.setItem(cacheKey(user.uid), JSON.stringify(cfg)).catch(() => {});
+      onConfig(cfg);
+    },
+    () => {
+      // rules chặn đọc -> giữ cấu hình hiện có
+    }
+  );
+}
+
 export async function saveAIConfig(cfg: AIConfig): Promise<AIConfig> {
   const user = auth.currentUser;
   if (!user) throw new Error('Bạn cần đăng nhập để lưu cấu hình.');
+
+  // Chỉ tài khoản Landy được đổi cấu hình dùng chung; người khác chỉ chat.
+  if (!(await isAIAdmin())) {
+    throw new Error(
+      `Chỉ tài khoản ${OWNER_USERNAME} được đổi cấu hình AI. Bạn vẫn chat được bằng cấu hình dùng chung.`
+    );
+  }
 
   const payload: AIConfig = {
     baseUrl: normalizeBaseUrl(cfg.baseUrl),
@@ -138,9 +211,11 @@ export async function saveAIConfig(cfg: AIConfig): Promise<AIConfig> {
     searchProvider: cfg.searchProvider || 'auto',
     searchApiKey: (cfg.searchApiKey || '').trim(),
     webMaxResults: Math.min(Math.max(cfg.webMaxResults || 5, 1), 10),
+    ownerUid: user.uid,
+    updatedAt: Date.now(),
   };
 
-  await set(ref(db, `aiConfig/${user.uid}`), payload);
+  await set(ref(db, SHARED_CONFIG_PATH), payload);
 
   try {
     await AsyncStorage.setItem(cacheKey(user.uid), JSON.stringify(payload));

@@ -18,7 +18,15 @@ import { onValue, push, ref, remove } from 'firebase/database';
 import { auth, db } from '../../firebase';
 import { useTheme } from '../context/ThemeContext';
 import { useUI } from '../context/UIContext';
-import { AIConfig, askAI, askAIWithWeb, isConfigReady, loadAIConfig, toChatTurns } from '../lib/ai';
+import {
+  AIConfig,
+  askAI,
+  askAIWithWeb,
+  isConfigReady,
+  loadAIConfig,
+  subscribeAIConfig,
+  toChatTurns,
+} from '../lib/ai';
 import AISettingsModal from './AISettingsModal';
 import { UserItem } from './SearchUsersModal';
 
@@ -111,10 +119,11 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
     return () => unsubscribeMyUser();
   }, [currentUser]);
 
-  // Nạp cấu hình AI (baseUrl / key / model) của tài khoản hiện tại
+  // Nạp cấu hình AI dùng chung + lắng nghe thay đổi realtime
   useEffect(() => {
     if (!currentUser) return;
     let alive = true;
+
     (async () => {
       try {
         const cfg = await loadAIConfig();
@@ -123,10 +132,16 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
         // chưa cấu hình thì bỏ qua
       }
     })();
+
+    const unsubscribe = subscribeAIConfig((cfg) => {
+      if (alive && cfg) setAiConfig(cfg);
+    });
+
     return () => {
       alive = false;
+      unsubscribe();
     };
-  }, [currentUser, isSettingsVisible]);
+  }, [currentUser]);
 
   useEffect(() => {
     if (!currentUser) return;

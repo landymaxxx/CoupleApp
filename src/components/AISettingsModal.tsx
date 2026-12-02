@@ -15,7 +15,9 @@ import {
 import {
   AIConfig,
   DEFAULT_SYSTEM_PROMPT,
+  OWNER_USERNAME,
   askAI,
+  isAIAdmin,
   isConfigReady,
   listModels,
   loadAIConfig,
@@ -51,6 +53,7 @@ export default function AISettingsModal({ visible, onClose }: AISettingsModalPro
   const [searchApiKey, setSearchApiKey] = useState('');
   const [webMaxResults, setWebMaxResults] = useState('5');
   const [testingWeb, setTestingWeb] = useState(false);
+  const [canEdit, setCanEdit] = useState(true);
 
   const [showKey, setShowKey] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -83,16 +86,21 @@ export default function AISettingsModal({ visible, onClose }: AISettingsModalPro
     let alive = true;
     (async () => {
       try {
+        // Chỉ tài khoản Landy được sửa; người khác chỉ đọc và chat.
+        const admin = await isAIAdmin();
+        if (!alive) return;
+        setCanEdit(admin);
+
         const cfg = await loadAIConfig();
         if (!alive || !cfg) return;
         setBaseUrl(cfg.baseUrl || '');
-        setApiKey(cfg.apiKey || '');
+        setApiKey(admin ? cfg.apiKey || '' : '');
         setModel(cfg.model || '');
         setSystemPrompt(cfg.systemPrompt || DEFAULT_SYSTEM_PROMPT);
         setProxyUrl(cfg.proxyUrl || '');
         setWebEnabled(!!cfg.webEnabled);
         setSearchProvider(cfg.searchProvider || 'auto');
-        setSearchApiKey(cfg.searchApiKey || '');
+        setSearchApiKey(admin ? cfg.searchApiKey || '' : '');
         setWebMaxResults(String(cfg.webMaxResults ?? 5));
       } catch (error: any) {
         Alert.alert('Lỗi', error?.message ?? 'Không đọc được cấu hình.');
@@ -196,6 +204,25 @@ export default function AISettingsModal({ visible, onClose }: AISettingsModalPro
           </View>
 
           <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+            {!canEdit && (
+              <View style={styles.readOnlyBox}>
+                <Text style={styles.readOnlyTitle}>
+                  🔒 Cấu hình AI do tài khoản {OWNER_USERNAME} quản lý
+                </Text>
+                <Text style={styles.readOnlyText}>
+                  Bạn không cần cấu hình gì cả — cứ vào tab Chat, chọn phòng &quot;Trợ lý AI 🤖&quot; và
+                  nhắn. Bot sẽ dùng chung API key của {OWNER_USERNAME}.
+                </Text>
+                <Text style={styles.readOnlyText}>
+                  Model hiện tại:{' '}
+                  <Text style={styles.readOnlyBold}>{model || '(chưa đặt)'}</Text>
+                  {webEnabled ? ' · 🌐 có duyệt web' : ''}
+                </Text>
+              </View>
+            )}
+
+            {canEdit && (
+              <View>
             <Text style={styles.hint}>
               Dùng được với mọi endpoint OpenAI-compatible. Đổi provider chỉ cần đổi Base URL + Model + Key.
             </Text>
@@ -455,8 +482,10 @@ export default function AISettingsModal({ visible, onClose }: AISettingsModalPro
             )}
 
             <Text style={styles.warning}>
-              ⚠️ API key lưu trong tài khoản của bạn trên Firebase. Đừng chia sẻ tài khoản và đừng commit key vào GitHub.
+              ⚠️ Cấu hình lưu dùng chung trên Firebase nên mọi tài khoản đều dùng được key này. Đừng commit key vào GitHub.
             </Text>
+              </View>
+            )}
           </ScrollView>
         </View>
       </View>
@@ -599,5 +628,16 @@ const styles = StyleSheet.create({
     padding: 10,
     lineHeight: 16,
   },
+  readOnlyBox: {
+    backgroundColor: '#EEF4FF',
+    borderWidth: 1,
+    borderColor: '#D6E4FF',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 4,
+  },
+  readOnlyTitle: { fontSize: 13, fontWeight: 'bold', color: '#1B4FD8' },
+  readOnlyText: { fontSize: 12, color: '#33415C', marginTop: 6, lineHeight: 17 },
+  readOnlyBold: { fontWeight: 'bold', color: '#1B4FD8' },
 });
 
