@@ -1,20 +1,20 @@
 // @ts-nocheck
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   FlatList,
-  Image,
   Keyboard,
   KeyboardAvoidingView,
   Platform,
   StyleSheet,
   Text,
   TextInput,
-  TouchableOpacity,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { onValue, push, ref, remove } from 'firebase/database';
+
 import { auth, db } from '../../firebase';
 import { useTheme } from '../context/ThemeContext';
 import { useUI } from '../context/UIContext';
@@ -27,6 +27,10 @@ import {
   subscribeAIConfig,
   toChatTurns,
 } from '../lib/ai';
+import { loadWebSearchPref, saveWebSearchPref } from '../lib/prefs';
+import { colors, fontSize, radius, spacing } from '../theme/tokens';
+import { Avatar, Card, EmptyState, IconButton, ScreenHeader, TogglePill } from './ui/kit';
+import { Markdown } from './Markdown';
 import AISettingsModal from './AISettingsModal';
 import { UserItem } from './SearchUsersModal';
 
@@ -54,7 +58,7 @@ interface ChatTabProps {
 export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: ChatTabProps) {
   const { bgColor } = useTheme();
   const uiContext = useUI();
-  
+
   const setBottomBarHidden = uiContext?.setBottomBarHidden || uiContext?.setIsBottomBarHidden;
   const insets = useSafeAreaInsets();
 
@@ -64,10 +68,12 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
   const [chatList, setChatList] = useState<ChatRoom[]>([]);
   const [myPfp, setMyPfp] = useState<string | undefined>(undefined);
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
+
   const [aiConfig, setAiConfig] = useState<AIConfig | null>(null);
   const [isBotTyping, setIsBotTyping] = useState(false);
   const [isBotSearching, setIsBotSearching] = useState(false);
   const [isSettingsVisible, setIsSettingsVisible] = useState(false);
+  const [webEnabled, setWebEnabled] = useState(false);
 
   const flatListRef = useRef<FlatList>(null);
   const currentUser = auth.currentUser;
@@ -89,37 +95,14 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
 
   useEffect(() => {
     const isDetail = !!selectedRoom;
-    if (setBottomBarHidden) {
-      setBottomBarHidden(isDetail);
-    }
-    if (onToggleDetail) {
-      onToggleDetail(isDetail);
-    }
+    if (setBottomBarHidden) setBottomBarHidden(isDetail);
+    if (onToggleDetail) onToggleDetail(isDetail);
     return () => {
-      if (setBottomBarHidden) {
-        setBottomBarHidden(false);
-      }
+      if (setBottomBarHidden) setBottomBarHidden(false);
     };
   }, [selectedRoom, setBottomBarHidden, onToggleDetail]);
 
-  const formatTime = (timestamp: number) => {
-    if (!timestamp) return '';
-    const date = new Date(timestamp);
-    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  };
-
-  useEffect(() => {
-    if (!currentUser) return;
-    const myUserRef = ref(db, `users/${currentUser.uid}`);
-    const unsubscribeMyUser = onValue(myUserRef, (snapshot) => {
-      if (snapshot.exists()) {
-        setMyPfp(snapshot.val().pfp);
-      }
-    });
-    return () => unsubscribeMyUser();
-  }, [currentUser]);
-
-  // Nạp cấu hình AI dùng chung + lắng nghe thay đổi realtime
+  // Cấu hình AI dùng chung + lắng nghe thay đổi realtime
   useEffect(() => {
     if (!currentUser) return;
     let alive = true;
@@ -129,7 +112,7 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
         const cfg = await loadAIConfig();
         if (alive) setAiConfig(cfg);
       } catch {
-        // chưa cấu hình thì bỏ qua
+        // chưa cấu hình
       }
     })();
 
@@ -141,6 +124,33 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
       alive = false;
       unsubscribe();
     };
+  }, [currentUser]);
+
+  // Tuỳ chọn duyệt web riêng của từng tài khoản
+  useEffect(() => {
+    if (!currentUser) return;
+    let alive = true;
+    (async () => {
+      const enabled = await loadWebSearchPref(currentUser.uid);
+      if (alive) setWebEnabled(enabled);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [currentUser]);
+
+  const handleToggleWeb = (next: boolean) => {
+    setWebEnabled(next);
+    saveWebSearchPref(next, currentUser?.uid).catch(() => {});
+  };
+
+  useEffect(() => {
+    if (!currentUser) return;
+    const myUserRef = ref(db, `users/${currentUser.uid}`);
+    const unsubscribeMyUser = onValue(myUserRef, (snapshot) => {
+      if (snapshot.exists()) setMyPfp(snapshot.val().pfp);
+    });
+    return () => unsubscribeMyUser();
   }, [currentUser]);
 
   useEffect(() => {
@@ -163,14 +173,11 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
         const usersData = usersSnap.val() || {};
         const friendsList: ChatRoom[] = friendIds
           .filter((id) => usersData[id])
-          .map((id) => {
-            const roomId = [currentUser.uid, id].sort().join('_');
-            return {
-              id: roomId,
-              name: usersData[id].username || 'Người dùng',
-              pfp: usersData[id].pfp,
-            };
-          });
+          .map((id) => ({
+            id: [currentUser.uid, id].sort().join('_'),
+            name: usersData[id].username || 'Người dùng',
+            pfp: usersData[id].pfp,
+          }));
 
         setChatList([botRoom, ...friendsList]);
       });
@@ -181,9 +188,8 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
 
   useEffect(() => {
     if (targetUser && currentUser) {
-      const roomId = [currentUser.uid, targetUser.id].sort().join('_');
       setSelectedRoom({
-        id: roomId,
+        id: [currentUser.uid, targetUser.id].sort().join('_'),
         name: targetUser.username,
         pfp: targetUser.pfp,
       });
@@ -197,10 +203,7 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
     const unsubscribe = onValue(roomRef, (snapshot) => {
       const data = snapshot.val();
       if (data) {
-        const list: Message[] = Object.keys(data).map((key) => ({
-          id: key,
-          ...data[key],
-        }));
+        const list: Message[] = Object.keys(data).map((key) => ({ id: key, ...data[key] }));
         list.sort((a, b) => a.createdAt - b.createdAt);
         setMessages(list);
       } else {
@@ -211,6 +214,11 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
     return () => unsubscribe();
   }, [selectedRoom]);
 
+  const formatTime = (timestamp: number) => {
+    if (!timestamp) return '';
+    return new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  };
+
   const handleSendMessage = async () => {
     if (!inputText.trim() || !selectedRoom || !currentUser) return;
     const roomRef = ref(db, `messages/${selectedRoom.id}`);
@@ -219,18 +227,14 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
 
     setInputText('');
 
-    push(roomRef, {
-      text: textToSend,
-      createdAt: Date.now(),
-      senderId: currentUser.uid,
-    });
+    push(roomRef, { text: textToSend, createdAt: Date.now(), senderId: currentUser.uid });
 
     if (!isBotRoom) return;
 
     if (!isConfigReady(aiConfig)) {
       Alert.alert(
         'Chưa có cấu hình AI',
-        'Cấu hình AI dùng chung chưa được thiết lập.\n\nNhờ tài khoản Landy mở ⚙️ → nhập Base URL, API key, Model → bấm 💾 Lưu. Sau đó mọi tài khoản đều chat được ngay.',
+        'Cấu hình AI dùng chung chưa được thiết lập.\n\nNhờ tài khoản Landy mở ⚙️ → nhập Base URL, API key, Model → bấm 💾 Lưu.',
         [
           { text: 'Đóng', style: 'cancel' },
           { text: 'Mở cấu hình', onPress: () => setIsSettingsVisible(true) },
@@ -239,15 +243,13 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
       return;
     }
 
-    // Ghép lịch sử hội thoại: các tin đã có + tin vừa gửi
     const history = toChatTurns([...messages, { text: textToSend, isBot: false }]);
+    const cfg = { ...(aiConfig as AIConfig), webEnabled };
 
     setIsBotTyping(true);
     try {
-      const cfg = aiConfig as AIConfig;
       let reply: string;
-
-      if (cfg.webEnabled) {
+      if (webEnabled) {
         setIsBotSearching(true);
         const answer = await askAIWithWeb(history, cfg, textToSend);
         reply = answer.reply;
@@ -255,12 +257,7 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
         reply = await askAI(history, cfg);
       }
 
-      push(roomRef, {
-        text: reply,
-        createdAt: Date.now(),
-        senderId: 'bot_id',
-        isBot: true,
-      });
+      push(roomRef, { text: reply, createdAt: Date.now(), senderId: 'bot_id', isBot: true });
     } catch (error: any) {
       push(roomRef, {
         text: `⚠️ ${error?.message ?? 'Không gọi được AI.'}`,
@@ -278,12 +275,12 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
     if (!selectedRoom) return;
 
     Alert.alert(
-      'Xóa cuộc trò chuyện',
-      `Bạn có chắc muốn xóa tất cả tin nhắn với ${selectedRoom.name}?`,
+      'Xoá cuộc trò chuyện',
+      `Xoá toàn bộ tin nhắn với ${selectedRoom.name}?`,
       [
-        { text: 'Hủy', style: 'cancel' },
+        { text: 'Huỷ', style: 'cancel' },
         {
-          text: 'Xóa sạch',
+          text: 'Xoá sạch',
           style: 'destructive',
           onPress: async () => {
             try {
@@ -299,12 +296,12 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
 
   const handleBack = () => {
     setSelectedRoom(null);
-    if (setBottomBarHidden) {
-      setBottomBarHidden(false);
-    }
+    if (setBottomBarHidden) setBottomBarHidden(false);
     if (onClearTarget) onClearTarget();
     if (onToggleDetail) onToggleDetail(false);
   };
+
+  /* ----------------------------- Danh sách ----------------------------- */
 
   if (!selectedRoom) {
     return (
@@ -312,81 +309,97 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
         <FlatList
           data={chatList}
           keyExtractor={(item) => item.id}
-          contentContainerStyle={{ padding: 12, paddingBottom: insets.bottom + 12 }}
+          contentContainerStyle={{
+            padding: spacing.md,
+            paddingBottom: insets.bottom + spacing.xxl,
+          }}
+          ListHeaderComponent={<Text style={styles.listHeading}>Hộp thư của bạn</Text>}
+          ListEmptyComponent={<EmptyState icon="💬" title="Chưa có cuộc trò chuyện" />}
           renderItem={({ item }) => (
-            <TouchableOpacity style={styles.chatListItem} onPress={() => setSelectedRoom(item)}>
-              {item.isBot ? (
-                <View style={[styles.avatarCircle, { backgroundColor: '#4A90E2' }]}>
-                  <Text style={styles.avatarText}>🤖</Text>
-                </View>
-              ) : item.pfp ? (
-                <Image source={{ uri: item.pfp }} style={styles.listAvatar} />
-              ) : (
-                <View style={styles.avatarCircle}>
-                  <Text style={styles.avatarText}>
-                    {item.name ? item.name.charAt(0).toUpperCase() : 'U'}
-                  </Text>
-                </View>
-              )}
-
-              <View style={styles.chatListItemInfo}>
-                <Text style={styles.chatListItemName}>{item.name}</Text>
-                <Text style={styles.chatListItemSub}>
-                  {item.isBot ? 'Bot tự động phản hồi' : 'Nhấn để trò chuyện'}
+            <Pressable
+              onPress={() => setSelectedRoom(item)}
+              style={({ pressed }) => [styles.roomCard, pressed && { opacity: 0.85 }]}
+            >
+              <Avatar
+                uri={item.isBot ? null : item.pfp}
+                name={item.name}
+                emoji={item.isBot ? '🤖' : undefined}
+                size={46}
+              />
+              <View style={styles.roomInfo}>
+                <Text style={styles.roomName} numberOfLines={1}>
+                  {item.name}
+                </Text>
+                <Text style={styles.roomSub} numberOfLines={1}>
+                  {item.isBot
+                    ? webEnabled
+                      ? 'AI · đang bật duyệt web 🌐'
+                      : 'AI · chạm để trò chuyện'
+                    : 'Chạm để trò chuyện'}
                 </Text>
               </View>
-              <Text style={styles.arrowText}>›</Text>
-            </TouchableOpacity>
+              <Text style={styles.roomChevron}>›</Text>
+            </Pressable>
           )}
         />
       </View>
     );
   }
 
-  // Tính toán khoảng offset chuẩn xác cho Android khi bật/tắt phím
-  const androidOffset = insets.top + 60; 
+  /* --------------------------- Phòng chat ----------------------------- */
+
+  const androidOffset = insets.top + 60;
 
   return (
-    <View style={[styles.container, { backgroundColor: bgColor, paddingTop: insets.top }]}>
-      <View style={styles.headerRow}>
-        <TouchableOpacity onPress={handleBack} style={styles.backBtn}>
-          <Text style={styles.backBtnText}>‹ Quay lại</Text>
-        </TouchableOpacity>
+    <View style={[styles.container, { backgroundColor: bgColor }]}>
+      <ScreenHeader
+        onBack={handleBack}
+        title={selectedRoom.name}
+        subtitle={
+          selectedRoom.isBot
+            ? webEnabled
+              ? 'Đang duyệt web 🌐'
+              : 'Không duyệt web'
+            : undefined
+        }
+        right={
+          <>
+            {selectedRoom.isBot ? (
+              <IconButton
+                icon="⚙️"
+                onPress={() => setIsSettingsVisible(true)}
+                accessibilityLabel="Cấu hình AI"
+              />
+            ) : null}
+            <IconButton
+              icon="🗑️"
+              onPress={handleClearHistory}
+              accessibilityLabel="Xoá lịch sử"
+              style={{ marginLeft: spacing.xs }}
+            />
+          </>
+        }
+      />
 
-        <View style={styles.headerTitleContainer}>
-          {selectedRoom.isBot ? (
-            <View style={[styles.headerAvatarCircle, { backgroundColor: '#4A90E2' }]}>
-              <Text style={styles.headerAvatarText}>🤖</Text>
-            </View>
-          ) : selectedRoom.pfp ? (
-            <Image source={{ uri: selectedRoom.pfp }} style={styles.headerAvatar} />
-          ) : (
-            <View style={styles.headerAvatarCircle}>
-              <Text style={styles.headerAvatarText}>
-                {selectedRoom.name ? selectedRoom.name.charAt(0).toUpperCase() : 'U'}
-              </Text>
-            </View>
-          )}
-          <Text style={styles.headerTitle}>{selectedRoom.name}</Text>
+      {selectedRoom.isBot ? (
+        <View style={styles.toolbar}>
+          <TogglePill
+            icon="🌐"
+            label="Đang duyệt web"
+            offLabel="Duyệt web"
+            value={webEnabled}
+            onValueChange={handleToggleWeb}
+          />
+          <Text style={styles.toolbarHint} numberOfLines={2}>
+            {webEnabled
+              ? 'Bot sẽ tra cứu internet rồi trả lời kèm nguồn'
+              : 'Chỉ trả lời bằng kiến thức sẵn có của model'}
+          </Text>
         </View>
-
-        <View style={styles.headerActions}>
-          {selectedRoom.isBot && (
-            <TouchableOpacity
-              onPress={() => setIsSettingsVisible(true)}
-              style={styles.clearBtn}
-            >
-              <Text style={{ fontSize: 16 }}>⚙️</Text>
-            </TouchableOpacity>
-          )}
-          <TouchableOpacity onPress={handleClearHistory} style={styles.clearBtn}>
-            <Text style={{ fontSize: 16 }}>🗑️</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
+      ) : null}
 
       <KeyboardAvoidingView
-        style={styles.keyboardView}
+        style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : androidOffset}
       >
@@ -394,17 +407,15 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
           ref={flatListRef}
           data={messages}
           keyExtractor={(item) => item.id}
-          style={{ flex: 1 }}
+          style={styles.flex}
           contentContainerStyle={styles.messageList}
           onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
           onLayout={() => flatListRef.current?.scrollToEnd({ animated: true })}
           ListFooterComponent={
             isBotTyping && selectedRoom.isBot ? (
-              <View style={[styles.messageRow, styles.otherRow]}>
-                <View style={[styles.msgAvatarCircle, { backgroundColor: '#4A90E2' }]}>
-                  <Text style={styles.msgAvatarText}>🤖</Text>
-                </View>
-                <View style={[styles.messageBubble, styles.otherBubble]}>
+              <View style={[styles.messageRow, styles.rowOther]}>
+                <Avatar emoji="🤖" size={28} />
+                <View style={[styles.bubble, styles.bubbleOther, { marginLeft: spacing.sm }]}>
                   <Text style={styles.typingText}>
                     {isBotSearching ? '🌐 đang tra cứu web…' : 'đang nhập…'}
                   </Text>
@@ -415,41 +426,28 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
           renderItem={({ item }) => {
             const isMe = item.senderId === currentUser?.uid;
             return (
-              <View style={[styles.messageRow, isMe ? styles.userRow : styles.otherRow]}>
-                {!isMe &&
-                  (selectedRoom.isBot ? (
-                    <View style={[styles.msgAvatarCircle, { backgroundColor: '#4A90E2' }]}>
-                      <Text style={styles.msgAvatarText}>🤖</Text>
-                    </View>
-                  ) : selectedRoom.pfp ? (
-                    <Image source={{ uri: selectedRoom.pfp }} style={styles.msgAvatar} />
-                  ) : (
-                    <View style={styles.msgAvatarCircle}>
-                      <Text style={styles.msgAvatarText}>
-                        {selectedRoom.name ? selectedRoom.name.charAt(0).toUpperCase() : 'U'}
-                      </Text>
-                    </View>
-                  ))}
+              <View style={[styles.messageRow, isMe ? styles.rowMe : styles.rowOther]}>
+                {!isMe ? (
+                  <Avatar
+                    uri={selectedRoom.isBot ? null : selectedRoom.pfp}
+                    name={selectedRoom.name}
+                    emoji={selectedRoom.isBot ? '🤖' : undefined}
+                    size={28}
+                  />
+                ) : null}
 
-                <View style={{ maxWidth: '78%' }}>
-                  <View style={[styles.messageBubble, isMe ? styles.userBubble : styles.otherBubble]}>
-                    <Text style={isMe ? styles.userText : styles.otherText}>{item.text}</Text>
+                <View style={styles.bubbleWrap}>
+                  <View style={[styles.bubble, isMe ? styles.bubbleMe : styles.bubbleOther]}>
+                    <Markdown color={isMe ? colors.textInverse : colors.text}>
+                      {item.text}
+                    </Markdown>
                   </View>
-                  <Text style={[styles.timeText, isMe ? { textAlign: 'right' } : { textAlign: 'left' }]}>
+                  <Text style={[styles.timeText, isMe ? styles.timeMe : styles.timeOther]}>
                     {formatTime(item.createdAt)}
                   </Text>
                 </View>
 
-                {isMe &&
-                  (myPfp ? (
-                    <Image source={{ uri: myPfp }} style={styles.msgAvatar} />
-                  ) : (
-                    <View style={styles.msgAvatarCircle}>
-                      <Text style={styles.msgAvatarText}>
-                        {currentUser?.displayName ? currentUser.displayName.charAt(0).toUpperCase() : 'Tôi'}
-                      </Text>
-                    </View>
-                  ))}
+                {isMe ? <Avatar uri={myPfp} name={currentUser?.displayName || 'Tôi'} size={28} /> : null}
               </View>
             );
           }}
@@ -457,24 +455,29 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
 
         <View
           style={[
-            styles.inputContainer,
-            {
-              paddingBottom: isKeyboardVisible
-                ? 8
-                : Math.max(insets.bottom, 12),
-            },
+            styles.inputBar,
+            { paddingBottom: isKeyboardVisible ? spacing.sm : Math.max(insets.bottom, spacing.md) },
           ]}
         >
           <TextInput
             style={styles.input}
             placeholder="Nhập tin nhắn..."
-            placeholderTextColor="#999"
+            placeholderTextColor={colors.textFaint}
             value={inputText}
             onChangeText={setInputText}
+            multiline
           />
-          <TouchableOpacity style={styles.sendButton} onPress={handleSendMessage}>
-            <Text style={styles.sendButtonText}>Gửi</Text>
-          </TouchableOpacity>
+          <Pressable
+            onPress={handleSendMessage}
+            disabled={!inputText.trim()}
+            style={({ pressed }) => [
+              styles.sendBtn,
+              pressed && { opacity: 0.8 },
+              !inputText.trim() && { opacity: 0.45 },
+            ]}
+          >
+            <Text style={styles.sendIcon}>➤</Text>
+          </Pressable>
         </View>
       </KeyboardAvoidingView>
 
@@ -488,110 +491,97 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  keyboardView: { flex: 1 },
-  headerRow: {
+  flex: { flex: 1 },
+
+  listHeading: {
+    fontSize: fontSize.lg,
+    fontWeight: '800',
+    color: colors.text,
+    marginBottom: spacing.md,
+    marginTop: spacing.xs,
+  },
+  roomCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    backgroundColor: '#FFFFFF',
-    borderBottomWidth: 1,
-    borderColor: '#EEEEEE',
-  },
-  headerTitleContainer: { flexDirection: 'row', alignItems: 'center' },
-  headerAvatar: { width: 28, height: 28, borderRadius: 14, marginRight: 8 },
-  headerAvatarCircle: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: '#FF4B4B',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 8,
-  },
-  headerAvatarText: { color: '#FFF', fontWeight: 'bold', fontSize: 13 },
-  headerTitle: { fontSize: 15, fontWeight: 'bold', color: '#333' },
-  backBtn: { paddingVertical: 4, paddingRight: 8 },
-  backBtnText: { color: '#FF4B4B', fontSize: 14, fontWeight: '600' },
-  clearBtn: { padding: 4 },
-  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-  typingText: { color: '#8A8A8A', fontSize: 13, fontStyle: 'italic' },
-  chatListItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    padding: 12,
-    borderRadius: 12,
-    marginBottom: 8,
-  },
-  listAvatar: { width: 40, height: 40, borderRadius: 20, marginRight: 12 },
-  avatarCircle: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: '#FF4B4B',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 12,
-  },
-  avatarText: { color: '#FFF', fontWeight: 'bold', fontSize: 16 },
-  chatListItemInfo: { flex: 1 },
-  chatListItemName: { fontSize: 15, fontWeight: 'bold', color: '#333' },
-  chatListItemSub: { fontSize: 12, color: '#888', marginTop: 2 },
-  arrowText: { fontSize: 18, color: '#CCC' },
-  messageList: { paddingHorizontal: 12, paddingVertical: 8 },
-  messageRow: { flexDirection: 'row', alignItems: 'flex-end', marginBottom: 8 },
-  userRow: { justifyContent: 'flex-end' },
-  otherRow: { justifyContent: 'flex-start' },
-  msgAvatar: { width: 26, height: 26, borderRadius: 13, marginHorizontal: 4 },
-  msgAvatarCircle: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
-    backgroundColor: '#FF4B4B',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginHorizontal: 4,
-  },
-  msgAvatarText: { color: '#FFF', fontWeight: 'bold', fontSize: 11 },
-  messageBubble: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 16 },
-  userBubble: { backgroundColor: '#FF4B4B', borderBottomRightRadius: 2 },
-  otherBubble: {
-    backgroundColor: '#FFFFFF',
-    borderBottomLeftRadius: 2,
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
     borderWidth: 1,
-    borderColor: '#EFEFEF',
+    borderColor: colors.border,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.md,
+    marginBottom: spacing.sm,
   },
-  userText: { color: '#FFFFFF', fontSize: 14, lineHeight: 18 },
-  otherText: { color: '#212529', fontSize: 14, lineHeight: 18 },
-  timeText: { fontSize: 9, color: '#A0A0A0', marginTop: 2, marginHorizontal: 2 },
-  inputContainer: {
+  roomInfo: { flex: 1, marginLeft: spacing.md },
+  roomName: { fontSize: fontSize.base, fontWeight: '700', color: colors.text },
+  roomSub: { fontSize: fontSize.sm, color: colors.textMuted, marginTop: 2 },
+  roomChevron: { fontSize: 20, color: colors.textFaint, marginLeft: spacing.xs },
+
+  toolbar: {
     flexDirection: 'row',
-    paddingHorizontal: 10,
-    paddingTop: 8,
-    backgroundColor: '#FFFFFF',
-    borderTopWidth: 1,
-    borderColor: '#EEEEEE',
     alignItems: 'center',
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    backgroundColor: colors.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  toolbarHint: {
+    flex: 1,
+    marginLeft: spacing.sm,
+    fontSize: fontSize.xs,
+    color: colors.textFaint,
+    lineHeight: 15,
+  },
+
+  messageList: { paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
+  messageRow: { flexDirection: 'row', alignItems: 'flex-end', marginBottom: spacing.sm },
+  rowMe: { justifyContent: 'flex-end' },
+  rowOther: { justifyContent: 'flex-start' },
+  bubbleWrap: { maxWidth: '76%', marginHorizontal: spacing.sm },
+  bubble: { paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: radius.lg },
+  bubbleMe: { backgroundColor: colors.brand, borderBottomRightRadius: 4 },
+  bubbleOther: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderBottomLeftRadius: 4,
+  },
+  timeText: { fontSize: 9, color: colors.textFaint, marginTop: 3 },
+  timeMe: { textAlign: 'right' },
+  timeOther: { textAlign: 'left' },
+  typingText: { color: colors.textMuted, fontSize: fontSize.md, fontStyle: 'italic' },
+
+  inputBar: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    paddingHorizontal: spacing.md,
+    paddingTop: spacing.sm,
+    backgroundColor: colors.surface,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
   },
   input: {
     flex: 1,
-    backgroundColor: '#F3F3F3',
-    borderRadius: 18,
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    minHeight: 38,
-    maxHeight: 100,
-    fontSize: 14,
-    color: '#333',
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radius.xl,
+    paddingHorizontal: spacing.md,
+    paddingTop: 9,
+    paddingBottom: 9,
+    minHeight: 40,
+    maxHeight: 110,
+    fontSize: fontSize.base,
+    color: colors.text,
   },
-  sendButton: {
-    backgroundColor: '#FF4B4B',
-    borderRadius: 18,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    marginLeft: 6,
+  sendBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: colors.brand,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: spacing.sm,
   },
-  sendButtonText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 13 },
+  sendIcon: { color: colors.textInverse, fontSize: 17, marginLeft: 2 },
 });
+
+

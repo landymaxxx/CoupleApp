@@ -26,6 +26,8 @@ import DrawTab from '../components/DrawTab';
 import SearchUsersModal, { UserItem } from '../components/SearchUsersModal';
 import LoverModal from '../components/LoverModal';
 import AISettingsModal from '../components/AISettingsModal';
+import { AppButton, Avatar, Divider, IconButton } from '../components/ui/kit';
+import { colors, fontSize, radius, spacing } from '../theme/tokens';
 
 interface UserProfile {
   username?: string;
@@ -279,68 +281,47 @@ export default function MainApp() {
           </View>
 
           <View style={styles.headerRightActions}>
-            <TouchableOpacity
-              style={styles.searchIconButton}
+            <IconButton
+              icon="🔍"
               onPress={() => setIsSearchVisible(true)}
-            >
-              <Text style={styles.searchIconText}>🔍</Text>
-            </TouchableOpacity>
+              accessibilityLabel="Tìm người dùng"
+              tone="light"
+            />
 
             <TouchableOpacity
               style={styles.pfpButton}
               onPress={() => setIsModalVisible(true)}
+              activeOpacity={0.8}
             >
-              {userData?.pfp ? (
-                <Image source={{ uri: userData.pfp }} style={styles.headerAvatar} />
-              ) : (
-                <View style={styles.headerAvatarPlaceholder}>
-                  <Text style={styles.avatarLetter}>
-                    {userData?.username
-                      ? userData.username.charAt(0).toUpperCase()
-                      : '👤'}
-                  </Text>
-                </View>
-              )}
+              <Avatar uri={userData?.pfp} name={userData?.username} size={38} />
             </TouchableOpacity>
           </View>
         </View>
       )}
 
-      {/* 2. Thanh chuyển Tab */}
-      <View style={styles.tabBar}>
-        <TouchableOpacity
-          style={[
-            styles.tabButton,
-            activeTab === 'chat' && styles.activeTabButton,
-          ]}
-          onPress={() => setActiveTab('chat')}
-        >
-          <Text
-            style={[
-              styles.tabText,
-              activeTab === 'chat' && styles.activeTabText,
-            ]}
+      {/* 2. Segmented control */}
+      <View style={styles.segmentWrap}>
+        <View style={styles.segment}>
+          <TouchableOpacity
+            style={[styles.segmentItem, activeTab === 'chat' && styles.segmentItemActive]}
+            onPress={() => setActiveTab('chat')}
+            activeOpacity={0.85}
           >
-            💬 Trò chuyện
-          </Text>
-        </TouchableOpacity>
+            <Text style={[styles.segmentText, activeTab === 'chat' && styles.segmentTextActive]}>
+              💬 Trò chuyện
+            </Text>
+          </TouchableOpacity>
 
-        <TouchableOpacity
-          style={[
-            styles.tabButton,
-            activeTab === 'draw' && styles.activeTabButton,
-          ]}
-          onPress={() => setActiveTab('draw')}
-        >
-          <Text
-            style={[
-              styles.tabText,
-              activeTab === 'draw' && styles.activeTabText,
-            ]}
+          <TouchableOpacity
+            style={[styles.segmentItem, activeTab === 'draw' && styles.segmentItemActive]}
+            onPress={() => setActiveTab('draw')}
+            activeOpacity={0.85}
           >
-            🎨 Bảng vẽ
-          </Text>
-        </TouchableOpacity>
+            <Text style={[styles.segmentText, activeTab === 'draw' && styles.segmentTextActive]}>
+              🎨 Bảng vẽ
+            </Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       {/* 3. Nội dung Tab đang chọn */}
@@ -551,12 +532,14 @@ export default function MainApp() {
               <View style={styles.divider} />
 
               {/* Nút Đăng xuất */}
-              <TouchableOpacity
-                style={styles.logoutButton}
+              <AppButton
+                title="Đăng xuất"
+                icon="🚪"
+                variant="danger"
                 onPress={handleLogout}
-              >
-                <Text style={styles.logoutButtonText}>🚪 Đăng xuất</Text>
-              </TouchableOpacity>
+                fullWidth
+                style={{ marginTop: spacing.sm, marginBottom: spacing.xl }}
+              />
             </ScrollView>
           </View>
         </View>
@@ -647,6 +630,38 @@ const styles = StyleSheet.create({
   activeTabButton: { borderColor: '#FF4B4B' },
   tabText: { fontSize: 15, fontWeight: '600', color: '#888888' },
   activeTabText: { color: '#FF4B4B' },
+
+  segmentWrap: {
+    paddingHorizontal: spacing.md,
+    paddingTop: spacing.sm,
+    paddingBottom: spacing.sm,
+    backgroundColor: 'transparent',
+  },
+  segment: {
+    flexDirection: 'row',
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radius.pill,
+    padding: 4,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  segmentItem: {
+    flex: 1,
+    paddingVertical: 9,
+    borderRadius: radius.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  segmentItemActive: {
+    backgroundColor: colors.surface,
+    shadowColor: '#101828',
+    shadowOpacity: 0.08,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
+  },
+  segmentText: { fontSize: fontSize.md, fontWeight: '700', color: colors.textMuted },
+  segmentTextActive: { color: colors.brand },
 
   modalOverlay: {
     flex: 1,

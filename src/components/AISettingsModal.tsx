@@ -5,7 +5,6 @@ import {
   Modal,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   TouchableOpacity,
@@ -339,19 +338,15 @@ export default function AISettingsModal({ visible, onClose }: AISettingsModalPro
             <View style={styles.webBox}>
               <View style={styles.webHeader}>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.webTitle}>🌐 Duyệt web realtime</Text>
-                  <Text style={styles.webSub}>Bot tự tra cứu internet và trích dẫn nguồn</Text>
+                  <Text style={styles.webTitle}>🌐 Hạ tầng duyệt web</Text>
+                  <Text style={styles.webSub}>
+                    Mỗi người tự bật/tắt công tắc 🌐 ngay trong phòng Trợ lý AI. Phần dưới chỉ cấu hình
+                    nguồn tìm kiếm dùng chung.
+                  </Text>
                 </View>
-                <Switch
-                  value={webEnabled}
-                  onValueChange={setWebEnabled}
-                  trackColor={{ false: '#DDDDDD', true: '#FF4B4B' }}
-                  thumbColor="#FFFFFF"
-                />
               </View>
 
-              {webEnabled && (
-                <View>
+              <View>
                   <Text style={styles.label}>Nguồn tìm kiếm</Text>
                   <View style={styles.providerRow}>
                     {PROVIDER_OPTIONS.map((opt) => (
@@ -417,7 +412,6 @@ export default function AISettingsModal({ visible, onClose }: AISettingsModalPro
                     )}
                   </TouchableOpacity>
                 </View>
-              )}
             </View>
 
             <View style={styles.rowBtns}>
