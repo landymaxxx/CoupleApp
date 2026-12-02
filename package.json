@@ -40,6 +40,7 @@
   },
   "devDependencies": {
     "@types/react": "~19.3.0",
+    "firebase-admin": "^14.5.1",
     "typescript": "~6.0.3"
   },
   "scripts": {
@@ -48,7 +49,9 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "lint": "expo lint"
+    "lint": "expo lint",
+    "admin:users": "node ./scripts/reset-password.mjs --list",
+    "admin:passwd": "node ./scripts/reset-password.mjs"
   },
   "private": true
 }

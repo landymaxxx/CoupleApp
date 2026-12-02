@@ -39,6 +39,15 @@ export default function LoginScreen({ onSwitch }: any) {
     }
   };
 
+  const handleForgotPassword = () => {
+    Alert.alert(
+      'Quên mật khẩu',
+      'Tài khoản dùng email nội bộ nên không tự gửi email khôi phục được.\n\n' +
+        'Hãy nhắn cho Landy tên đăng nhập của bạn. Landy sẽ cấp lại mật khẩu mới trong vài giây.',
+      [{ text: 'Đã hiểu' }]
+    );
+  };
+
   return (
     <SafeAreaView style={styles.safe}>
       <KeyboardAvoidingView
@@ -96,6 +105,10 @@ export default function LoginScreen({ onSwitch }: any) {
               fullWidth
               style={{ marginTop: spacing.sm }}
             />
+
+            <Text style={styles.forgot} onPress={handleForgotPassword}>
+              Quên mật khẩu?
+            </Text>
           </Card>
 
           <View style={styles.switchRow}>
@@ -146,6 +159,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     marginTop: spacing.lg,
+  },
+  forgot: {
+    marginTop: spacing.md,
+    alignSelf: 'center',
+    fontSize: fontSize.md,
+    fontWeight: '700',
+    color: colors.brand,
   },
   switchText: { fontSize: fontSize.md, color: colors.textMuted, marginRight: spacing.xs },
   switchLink: { fontSize: fontSize.md, fontWeight: '700', color: colors.brand },
