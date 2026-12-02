@@ -18,6 +18,8 @@ import { onValue, push, ref, remove } from 'firebase/database';
 import { auth, db } from '../../firebase';
 import { useTheme } from '../context/ThemeContext';
 import { useUI } from '../context/UIContext';
+import { AIConfig, askAI, isConfigReady, loadAIConfig, toChatTurns } from '../lib/ai';
+import AISettingsModal from './AISettingsModal';
 import { UserItem } from './SearchUsersModal';
 
 interface Message {
@@ -54,6 +56,9 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
   const [chatList, setChatList] = useState<ChatRoom[]>([]);
   const [myPfp, setMyPfp] = useState<string | undefined>(undefined);
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
+  const [aiConfig, setAiConfig] = useState<AIConfig | null>(null);
+  const [isBotTyping, setIsBotTyping] = useState(false);
+  const [isSettingsVisible, setIsSettingsVisible] = useState(false);
 
   const flatListRef = useRef<FlatList>(null);
   const currentUser = auth.currentUser;
@@ -105,12 +110,29 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
     return () => unsubscribeMyUser();
   }, [currentUser]);
 
+  // Nạp cấu hình AI (baseUrl / key / model) của tài khoản hiện tại
+  useEffect(() => {
+    if (!currentUser) return;
+    let alive = true;
+    (async () => {
+      try {
+        const cfg = await loadAIConfig();
+        if (alive) setAiConfig(cfg);
+      } catch {
+        // chưa cấu hình thì bỏ qua
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [currentUser, isSettingsVisible]);
+
   useEffect(() => {
     if (!currentUser) return;
 
     const botRoom: ChatRoom = {
-      id: 'bot_chat',
-      name: 'Test Bot 🤖',
+      id: `bot_${currentUser.uid}`,
+      name: 'Trợ lý AI 🤖',
       isBot: true,
     };
 
@@ -173,10 +195,11 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
     return () => unsubscribe();
   }, [selectedRoom]);
 
-  const handleSendMessage = () => {
+  const handleSendMessage = async () => {
     if (!inputText.trim() || !selectedRoom || !currentUser) return;
     const roomRef = ref(db, `messages/${selectedRoom.id}`);
     const textToSend = inputText.trim();
+    const isBotRoom = !!selectedRoom.isBot;
 
     setInputText('');
 
@@ -186,15 +209,41 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
       senderId: currentUser.uid,
     });
 
-    if (selectedRoom.isBot) {
-      setTimeout(() => {
-        push(roomRef, {
-          text: `🤖 Tôi đã nhận được tin nhắn: "${textToSend}"`,
-          createdAt: Date.now(),
-          senderId: 'bot_id',
-          isBot: true,
-        });
-      }, 800);
+    if (!isBotRoom) return;
+
+    if (!isConfigReady(aiConfig)) {
+      Alert.alert(
+        'Chưa cấu hình AI',
+        'Mở ⚙️ ở góc phải để nhập Base URL, API key và Model ID.',
+        [
+          { text: 'Để sau', style: 'cancel' },
+          { text: 'Cấu hình ngay', onPress: () => setIsSettingsVisible(true) },
+        ]
+      );
+      return;
+    }
+
+    // Ghép lịch sử hội thoại: các tin đã có + tin vừa gửi
+    const history = toChatTurns([...messages, { text: textToSend, isBot: false }]);
+
+    setIsBotTyping(true);
+    try {
+      const reply = await askAI(history, aiConfig as AIConfig);
+      push(roomRef, {
+        text: reply,
+        createdAt: Date.now(),
+        senderId: 'bot_id',
+        isBot: true,
+      });
+    } catch (error: any) {
+      push(roomRef, {
+        text: `⚠️ ${error?.message ?? 'Không gọi được AI.'}`,
+        createdAt: Date.now(),
+        senderId: 'bot_id',
+        isBot: true,
+      });
+    } finally {
+      setIsBotTyping(false);
     }
   };
 
@@ -294,9 +343,19 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
           <Text style={styles.headerTitle}>{selectedRoom.name}</Text>
         </View>
 
-        <TouchableOpacity onPress={handleClearHistory} style={styles.clearBtn}>
-          <Text style={{ fontSize: 16 }}>🗑️</Text>
-        </TouchableOpacity>
+        <View style={styles.headerActions}>
+          {selectedRoom.isBot && (
+            <TouchableOpacity
+              onPress={() => setIsSettingsVisible(true)}
+              style={styles.clearBtn}
+            >
+              <Text style={{ fontSize: 16 }}>⚙️</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity onPress={handleClearHistory} style={styles.clearBtn}>
+            <Text style={{ fontSize: 16 }}>🗑️</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       <KeyboardAvoidingView
@@ -312,6 +371,18 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
           contentContainerStyle={styles.messageList}
           onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
           onLayout={() => flatListRef.current?.scrollToEnd({ animated: true })}
+          ListFooterComponent={
+            isBotTyping && selectedRoom.isBot ? (
+              <View style={[styles.messageRow, styles.otherRow]}>
+                <View style={[styles.msgAvatarCircle, { backgroundColor: '#4A90E2' }]}>
+                  <Text style={styles.msgAvatarText}>🤖</Text>
+                </View>
+                <View style={[styles.messageBubble, styles.otherBubble]}>
+                  <Text style={styles.typingText}>đang nhập…</Text>
+                </View>
+              </View>
+            ) : null
+          }
           renderItem={({ item }) => {
             const isMe = item.senderId === currentUser?.uid;
             return (
@@ -377,6 +448,11 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
           </TouchableOpacity>
         </View>
       </KeyboardAvoidingView>
+
+      <AISettingsModal
+        visible={isSettingsVisible}
+        onClose={() => setIsSettingsVisible(false)}
+      />
     </View>
   );
 }
@@ -410,6 +486,8 @@ const styles = StyleSheet.create({
   backBtn: { paddingVertical: 4, paddingRight: 8 },
   backBtnText: { color: '#FF4B4B', fontSize: 14, fontWeight: '600' },
   clearBtn: { padding: 4 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  typingText: { color: '#8A8A8A', fontSize: 13, fontStyle: 'italic' },
   chatListItem: {
     flexDirection: 'row',
     alignItems: 'center',

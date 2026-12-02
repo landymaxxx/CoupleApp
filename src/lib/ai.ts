@@ -1,0 +1,307 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { get, ref, set } from 'firebase/database';
+
+import { auth, db } from '../../firebase';
+
+/**
+ * Cấu hình AI dùng endpoint OpenAI-compatible.
+ * Đổi provider chỉ cần đổi baseUrl + model + key, không cần build lại app.
+ */
+export interface AIConfig {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  systemPrompt?: string;
+  /** Tuỳ chọn: nếu điền, app gọi qua proxy và KHÔNG gửi apiKey. */
+  proxyUrl?: string;
+}
+
+export interface ChatTurn {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
+export const MAX_HISTORY = 20;
+export const REQUEST_TIMEOUT_MS = 30000;
+
+export const DEFAULT_SYSTEM_PROMPT =
+  'Bạn là trợ lý AI thân thiện trong ứng dụng CoupleApp. ' +
+  'Luôn trả lời bằng tiếng Việt, ngắn gọn, tự nhiên và dễ thương.';
+
+export const EMPTY_AI_CONFIG: AIConfig = {
+  baseUrl: '',
+  apiKey: '',
+  model: '',
+  systemPrompt: DEFAULT_SYSTEM_PROMPT,
+  proxyUrl: '',
+};
+
+const CACHE_PREFIX = 'ai_config_';
+
+function cacheKey(uid: string) {
+  return `${CACHE_PREFIX}${uid}`;
+}
+
+/** Bỏ dấu "/" cuối và các hậu tố endpoint nếu người dùng dán cả URL đầy đủ. */
+export function normalizeBaseUrl(input: string): string {
+  let url = (input || '').trim();
+  if (!url) return '';
+  url = url.replace(/\/+$/, '');
+  url = url.replace(/\/chat\/completions$/i, '');
+  url = url.replace(/\/completions$/i, '');
+  url = url.replace(/\/models$/i, '');
+  url = url.replace(/\/+$/, '');
+  // Nếu chưa có phần version (/v1, /v1beta, ...) thì mặc định thêm /v1
+  if (!/\/v\d+[a-z]*$/i.test(url)) {
+    url = `${url}/v1`;
+  }
+  return url;
+}
+
+export function maskApiKey(key: string): string {
+  const k = (key || '').trim();
+  if (!k) return '';
+  if (k.length <= 8) return '*'.repeat(k.length);
+  return `${k.slice(0, 4)}...${k.slice(-4)}`;
+}
+
+export function isConfigReady(cfg: AIConfig | null | undefined): boolean {
+  if (!cfg) return false;
+  const hasAuth = !!cfg.apiKey?.trim() || !!cfg.proxyUrl?.trim();
+  return !!cfg.baseUrl?.trim() && !!cfg.model?.trim() && hasAuth;
+}
+
+
+/** Đọc cấu hình: ưu tiên bản mới trên RTDB, fallback cache máy (dùng được offline). */
+export async function loadAIConfig(): Promise<AIConfig | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
+
+  let cached: AIConfig | null = null;
+  try {
+    const raw = await AsyncStorage.getItem(cacheKey(user.uid));
+    if (raw) cached = { ...EMPTY_AI_CONFIG, ...JSON.parse(raw) } as AIConfig;
+  } catch {
+    // chưa có cache
+  }
+
+  try {
+    const snap = await get(ref(db, `aiConfig/${user.uid}`));
+    if (snap.exists()) {
+      const fresh = { ...EMPTY_AI_CONFIG, ...snap.val() } as AIConfig;
+      try {
+        await AsyncStorage.setItem(cacheKey(user.uid), JSON.stringify(fresh));
+      } catch {
+        // cache là tuỳ chọn
+      }
+      return fresh;
+    }
+  } catch {
+    // offline hoặc rules chặn -> dùng cache
+  }
+
+  return cached;
+}
+
+export async function saveAIConfig(cfg: AIConfig): Promise<AIConfig> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Bạn cần đăng nhập để lưu cấu hình.');
+
+  const payload: AIConfig = {
+    baseUrl: normalizeBaseUrl(cfg.baseUrl),
+    apiKey: (cfg.apiKey || '').trim(),
+    model: (cfg.model || '').trim(),
+    systemPrompt: (cfg.systemPrompt || '').trim() || DEFAULT_SYSTEM_PROMPT,
+    proxyUrl: (cfg.proxyUrl || '').trim().replace(/\/+$/, ''),
+  };
+
+  await set(ref(db, `aiConfig/${user.uid}`), payload);
+
+  try {
+    await AsyncStorage.setItem(cacheKey(user.uid), JSON.stringify(payload));
+  } catch {
+    // cache là tuỳ chọn
+  }
+
+  return payload;
+}
+
+function endpoint(cfg: AIConfig, path: string): string {
+  const proxy = (cfg.proxyUrl || '').trim().replace(/\/+$/, '');
+  if (proxy) return `${proxy}${path}`;
+  return `${normalizeBaseUrl(cfg.baseUrl)}${path}`;
+}
+
+async function buildHeaders(cfg: AIConfig): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+
+  if ((cfg.proxyUrl || '').trim()) {
+    // Qua proxy: gửi Firebase ID token, proxy giữ API key.
+    headers['X-AI-Model'] = cfg.model.trim();
+    const user = auth.currentUser;
+    if (user) {
+      try {
+        headers.Authorization = `Bearer ${await user.getIdToken()}`;
+      } catch {
+        // proxy sẽ báo lỗi nếu thiếu token
+      }
+    }
+    return headers;
+  }
+
+  headers.Authorization = `Bearer ${cfg.apiKey.trim()}`;
+  return headers;
+}
+
+function extractErrorDetail(body: string): string {
+  if (!body) return '';
+  try {
+    const json = JSON.parse(body);
+    const msg = json?.error?.message ?? json?.error ?? json?.message ?? json?.detail;
+    if (typeof msg === 'string' && msg.trim()) return ` Chi tiết: ${msg.trim()}`;
+  } catch {
+    const trimmed = body.trim();
+    if (trimmed && trimmed.length < 200) return ` Chi tiết: ${trimmed}`;
+  }
+  return '';
+}
+
+function describeHttpError(status: number, body: string): string {
+  const detail = extractErrorDetail(body);
+  if (status === 401 || status === 403) return `Sai API key hoặc không có quyền truy cập.${detail}`;
+  if (status === 404) return `Không tìm thấy endpoint. Kiểm tra lại Base URL và Model ID.${detail}`;
+  if (status === 429) return `Hết quota hoặc gọi quá nhanh (429).${detail}`;
+  if (status === 400) return `Yêu cầu không hợp lệ (400). Kiểm tra lại Model ID.${detail}`;
+  if (status >= 500) return `Máy chủ AI lỗi (${status}). Thử lại sau.${detail}`;
+  return `Lỗi HTTP ${status}.${detail}`;
+}
+
+async function requestWithTimeout(url: string, init: RequestInit): Promise<Response> {
+  const hasAbort = typeof AbortController !== 'undefined';
+  const controller = hasAbort ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS) : null;
+
+  try {
+    return await fetch(url, controller ? { ...init, signal: controller.signal } : init);
+  } catch (error: any) {
+    if (error?.name === 'AbortError') {
+      throw new Error(
+        `Hết thời gian chờ (${REQUEST_TIMEOUT_MS / 1000}s). Kiểm tra mạng hoặc Base URL.`
+      );
+    }
+    throw new Error(
+      `Không kết nối được endpoint. Kiểm tra mạng và Base URL. (${error?.message ?? 'lỗi mạng'})`
+    );
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Gọi chat completion. Trả về nội dung trả lời dạng text.
+ * `modelOverride` để test nhanh một model khác mà chưa cần lưu.
+ */
+export async function askAI(
+  history: ChatTurn[],
+  cfg: AIConfig,
+  modelOverride?: string
+): Promise<string> {
+  if (!isConfigReady(cfg)) {
+    throw new Error('Chưa cấu hình AI. Mở ⚙️ Cấu hình AI để nhập Base URL, API key và Model.');
+  }
+
+  const model = (modelOverride || cfg.model || '').trim();
+  const systemPrompt = cfg.systemPrompt?.trim() || DEFAULT_SYSTEM_PROMPT;
+  const messages: ChatTurn[] = [{ role: 'system', content: systemPrompt }, ...history];
+
+  const res = await requestWithTimeout(endpoint(cfg, '/chat/completions'), {
+    method: 'POST',
+    headers: await buildHeaders(cfg),
+    body: JSON.stringify({
+      model,
+      messages,
+      temperature: 0.7,
+      max_tokens: 800,
+      stream: false,
+    }),
+  });
+
+  const text = await res.text();
+  if (!res.ok) throw new Error(describeHttpError(res.status, text));
+
+  let json: any;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new Error('Endpoint trả về dữ liệu không phải JSON. Kiểm tra lại Base URL.');
+  }
+
+  const content =
+    json?.choices?.[0]?.message?.content ??
+    json?.choices?.[0]?.text ??
+    json?.message?.content ??
+    (Array.isArray(json?.content) ? json.content.map((p: any) => p?.text ?? '').join('') : undefined);
+
+  if (typeof content !== 'string' || !content.trim()) {
+    throw new Error('Endpoint không trả về nội dung trả lời. Kiểm tra lại Model ID.');
+  }
+
+  return content.trim();
+}
+
+function parseModelIds(json: any): string[] {
+  const arr = Array.isArray(json?.data)
+    ? json.data
+    : Array.isArray(json?.models)
+      ? json.models
+      : Array.isArray(json)
+        ? json
+        : [];
+
+  return arr
+    .map((m: any) => (typeof m === 'string' ? m : (m?.id ?? m?.name ?? m?.model)))
+    .filter((id: any): id is string => typeof id === 'string' && id.trim().length > 0)
+    .sort((a: string, b: string) => a.localeCompare(b));
+}
+
+/** Lấy danh sách model từ endpoint /models (chuẩn OpenAI). */
+export async function listModels(cfg: AIConfig): Promise<string[]> {
+  const hasKey = !!cfg.apiKey?.trim() || !!cfg.proxyUrl?.trim();
+  if (!cfg.baseUrl?.trim() || !hasKey) {
+    throw new Error('Cần Base URL và API key trước khi lấy danh sách model.');
+  }
+
+  const res = await requestWithTimeout(endpoint(cfg, '/models'), {
+    method: 'GET',
+    headers: await buildHeaders(cfg),
+  });
+
+  const text = await res.text();
+  if (!res.ok) throw new Error(describeHttpError(res.status, text));
+
+  let json: any;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new Error('Endpoint /models trả về dữ liệu không phải JSON.');
+  }
+
+  const ids = parseModelIds(json);
+  if (ids.length === 0) {
+    throw new Error('Endpoint /models không trả về model nào. Bạn có thể nhập Model ID thủ công.');
+  }
+  return ids;
+}
+
+/** Chuyển tin nhắn trong phòng thành lịch sử hội thoại cho API. */
+export function toChatTurns(
+  items: { text?: string; isBot?: boolean }[],
+  limit: number = MAX_HISTORY
+): ChatTurn[] {
+  return (items || [])
+    .filter((m) => typeof m?.text === 'string' && m.text.trim().length > 0)
+    .slice(-limit)
+    .map((m) => ({ role: m.isBot ? 'assistant' : 'user', content: m.text as string }));
+}
+
+

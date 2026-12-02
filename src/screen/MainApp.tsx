@@ -25,6 +25,7 @@ import ChatTab from '../components/ChatTab';
 import DrawTab from '../components/DrawTab';
 import SearchUsersModal, { UserItem } from '../components/SearchUsersModal';
 import LoverModal from '../components/LoverModal';
+import AISettingsModal from '../components/AISettingsModal';
 
 interface UserProfile {
   username?: string;
@@ -54,6 +55,7 @@ export default function MainApp() {
   const [isModalVisible, setIsModalVisible] = useState(false);
   const [isSearchVisible, setIsSearchVisible] = useState(false);
   const [isLoverModalVisible, setIsLoverModalVisible] = useState(false);
+  const [isAISettingsVisible, setIsAISettingsVisible] = useState(false);
 
   // State chat & dữ liệu
   const [targetChatUser, setTargetChatUser] = useState<UserItem | null>(null);
@@ -476,6 +478,25 @@ export default function MainApp() {
 
               <View style={styles.divider} />
 
+              {/* Cấu hình AI cho bot */}
+              <TouchableOpacity
+                style={styles.aiSettingsRow}
+                onPress={() => {
+                  setIsModalVisible(false);
+                  setIsAISettingsVisible(true);
+                }}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.aiSettingsTitle}>⚙️ Cấu hình AI</Text>
+                  <Text style={styles.aiSettingsSub}>
+                    Base URL · API key · Model ID cho trợ lý AI trong tab Chat
+                  </Text>
+                </View>
+                <Text style={styles.arrowText}>›</Text>
+              </TouchableOpacity>
+
+              <View style={styles.divider} />
+
               {/* Danh sách Bạn Bè */}
               <View style={styles.friendsSection}>
                 <Text style={styles.sectionTitle}>
@@ -556,6 +577,12 @@ export default function MainApp() {
         visible={isLoverModalVisible}
         onClose={() => setIsLoverModalVisible(false)}
         friends={friends}
+      />
+
+      {/* MODAL CẤU HÌNH AI ⚙️ */}
+      <AISettingsModal
+        visible={isAISettingsVisible}
+        onClose={() => setIsAISettingsVisible(false)}
       />
     </SafeAreaView>
   );
@@ -640,6 +667,15 @@ const styles = StyleSheet.create({
     marginBottom: 15,
   },
   modalTitle: { fontSize: 18, fontWeight: 'bold', color: '#333' },
+  aiSettingsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 12,
+    paddingHorizontal: 4,
+  },
+  aiSettingsTitle: { fontSize: 14, fontWeight: 'bold', color: '#333' },
+  aiSettingsSub: { fontSize: 11, color: '#888', marginTop: 3 },
+  arrowText: { fontSize: 20, color: '#CCC', marginLeft: 8 },
   closeBtn: { fontSize: 20, color: '#888', fontWeight: 'bold', padding: 4 },
 
   profileSection: { alignItems: 'center', marginVertical: 10 },

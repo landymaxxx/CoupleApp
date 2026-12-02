@@ -1,0 +1,385 @@
+import React, { useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Modal,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+
+import {
+  AIConfig,
+  DEFAULT_SYSTEM_PROMPT,
+  askAI,
+  isConfigReady,
+  listModels,
+  loadAIConfig,
+  normalizeBaseUrl,
+  saveAIConfig,
+} from '../lib/ai';
+
+interface AISettingsModalProps {
+  visible: boolean;
+  onClose: () => void;
+}
+
+const BASE_URL_PLACEHOLDER = 'https://api.openai.com/v1';
+const MODEL_PLACEHOLDER = 'gpt-4o-mini';
+
+export default function AISettingsModal({ visible, onClose }: AISettingsModalProps) {
+  const [baseUrl, setBaseUrl] = useState('');
+  const [apiKey, setApiKey] = useState('');
+  const [model, setModel] = useState('');
+  const [systemPrompt, setSystemPrompt] = useState(DEFAULT_SYSTEM_PROMPT);
+  const [proxyUrl, setProxyUrl] = useState('');
+
+  const [showKey, setShowKey] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [models, setModels] = useState<string[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const buildConfig = (): AIConfig => ({
+    baseUrl: normalizeBaseUrl(baseUrl),
+    apiKey: apiKey.trim(),
+    model: model.trim(),
+    systemPrompt: systemPrompt.trim() || DEFAULT_SYSTEM_PROMPT,
+    proxyUrl: proxyUrl.trim(),
+  });
+
+  useEffect(() => {
+    if (!visible) return;
+    let alive = true;
+    (async () => {
+      try {
+        const cfg = await loadAIConfig();
+        if (!alive || !cfg) return;
+        setBaseUrl(cfg.baseUrl || '');
+        setApiKey(cfg.apiKey || '');
+        setModel(cfg.model || '');
+        setSystemPrompt(cfg.systemPrompt || DEFAULT_SYSTEM_PROMPT);
+        setProxyUrl(cfg.proxyUrl || '');
+      } catch (error: any) {
+        Alert.alert('Lỗi', error?.message ?? 'Không đọc được cấu hình.');
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [visible]);
+
+  const handleFetchModels = async () => {
+    setLoadingModels(true);
+    try {
+      const ids = await listModels(buildConfig());
+      setModels(ids);
+      if (!model.trim() && ids.length > 0) setModel(ids[0]);
+      Alert.alert('Lấy model thành công ✅', `Tìm thấy ${ids.length} model. Chọn bên dưới.`);
+    } catch (error: any) {
+      Alert.alert('Không lấy được danh sách model', error?.message ?? 'Lỗi không xác định.');
+    } finally {
+      setLoadingModels(false);
+    }
+  };
+
+  const handleTest = async () => {
+    const cfg = buildConfig();
+    if (!isConfigReady(cfg)) {
+      Alert.alert('Thiếu thông tin', 'Cần Base URL, API key và Model trước khi kiểm tra.');
+      return;
+    }
+    setTesting(true);
+    try {
+      const reply = await askAI(
+        [{ role: 'user', content: 'Xin chào, hãy trả lời đúng một từ: OK' }],
+        cfg
+      );
+      Alert.alert('Kết nối thành công ✅', `Model "${cfg.model}" phản hồi:\n\n${reply}`);
+    } catch (error: any) {
+      Alert.alert('Kết nối thất bại ❌', error?.message ?? 'Lỗi không xác định.');
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleSave = async () => {
+    const cfg = buildConfig();
+    if (!isConfigReady(cfg)) {
+      Alert.alert('Thiếu thông tin', 'Cần Base URL, Model và API key (hoặc Proxy URL) để lưu.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await saveAIConfig(cfg);
+      Alert.alert('Đã lưu ✅', 'Cấu hình AI đã được lưu cho tài khoản này.');
+      onClose();
+    } catch (error: any) {
+      Alert.alert('Lỗi lưu cấu hình', error?.message ?? 'Lỗi không xác định.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+      <View style={styles.overlay}>
+        <View style={styles.container}>
+          <View style={styles.header}>
+            <Text style={styles.title}>Cấu hình AI ⚙️</Text>
+            <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
+              <Text style={styles.closeBtnText}>✕</Text>
+            </TouchableOpacity>
+          </View>
+
+          <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+            <Text style={styles.hint}>
+              Dùng được với mọi endpoint OpenAI-compatible. Đổi provider chỉ cần đổi Base URL + Model + Key.
+            </Text>
+
+            <Text style={styles.label}>Base URL</Text>
+            <TextInput
+              style={styles.input}
+              placeholder={BASE_URL_PLACEHOLDER}
+              placeholderTextColor="#AAA"
+              value={baseUrl}
+              onChangeText={setBaseUrl}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+            />
+            <Text style={styles.sublabel}>
+              Ví dụ: https://api.openai.com/v1 · https://api.deepseek.com/v1 · http://192.168.1.10:11434/v1
+            </Text>
+
+            <Text style={styles.label}>API Key</Text>
+            <View style={styles.keyRow}>
+              <TextInput
+                style={[styles.input, styles.keyInput]}
+                placeholder="sk-..."
+                placeholderTextColor="#AAA"
+                value={apiKey}
+                onChangeText={setApiKey}
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry={!showKey}
+              />
+              <TouchableOpacity style={styles.eyeBtn} onPress={() => setShowKey((v) => !v)}>
+                <Text style={styles.eyeText}>{showKey ? '🙈' : '👁'}</Text>
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.label}>Model ID</Text>
+            <TextInput
+              style={styles.input}
+              placeholder={MODEL_PLACEHOLDER}
+              placeholderTextColor="#AAA"
+              value={model}
+              onChangeText={setModel}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+
+            <TouchableOpacity
+              style={[styles.secondaryBtn, loadingModels && styles.btnDisabled]}
+              onPress={handleFetchModels}
+              disabled={loadingModels}
+            >
+              {loadingModels ? (
+                <ActivityIndicator size="small" color="#FF4B4B" />
+              ) : (
+                <Text style={styles.secondaryBtnText}>📋 Lấy danh sách model</Text>
+              )}
+            </TouchableOpacity>
+
+            {models.length > 0 && (
+              <View style={styles.modelList}>
+                {models.slice(0, 60).map((id) => (
+                  <TouchableOpacity
+                    key={id}
+                    style={[styles.modelChip, id === model && styles.modelChipActive]}
+                    onPress={() => setModel(id)}
+                  >
+                    <Text style={[styles.modelChipText, id === model && styles.modelChipTextActive]}>
+                      {id}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
+
+            <View style={styles.rowBtns}>
+              <TouchableOpacity
+                style={[styles.testBtn, testing && styles.btnDisabled]}
+                onPress={handleTest}
+                disabled={testing}
+              >
+                {testing ? (
+                  <ActivityIndicator size="small" color="#FF4B4B" />
+                ) : (
+                  <Text style={styles.testBtnText}>🔌 Kiểm tra kết nối</Text>
+                )}
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.saveBtn, saving && styles.btnDisabled]}
+                onPress={handleSave}
+                disabled={saving}
+              >
+                {saving ? (
+                  <ActivityIndicator size="small" color="#FFF" />
+                ) : (
+                  <Text style={styles.saveBtnText}>💾 Lưu</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+
+            <TouchableOpacity onPress={() => setShowAdvanced((v) => !v)} style={styles.advancedToggle}>
+              <Text style={styles.advancedToggleText}>
+                {showAdvanced ? '▾' : '▸'} Nâng cao (System prompt, Proxy)
+              </Text>
+            </TouchableOpacity>
+
+            {showAdvanced && (
+              <View>
+                <Text style={styles.label}>System prompt</Text>
+                <TextInput
+                  style={[styles.input, styles.multiline]}
+                  value={systemPrompt}
+                  onChangeText={setSystemPrompt}
+                  multiline
+                  placeholder="Tính cách của bot..."
+                  placeholderTextColor="#AAA"
+                />
+
+                <Text style={styles.label}>Proxy URL (tuỳ chọn)</Text>
+                <TextInput
+                  style={styles.input}
+                  placeholder="https://my-worker.example.workers.dev"
+                  placeholderTextColor="#AAA"
+                  value={proxyUrl}
+                  onChangeText={setProxyUrl}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  keyboardType="url"
+                />
+                <Text style={styles.sublabel}>
+                  Nếu điền, app gọi qua proxy và KHÔNG gửi API key (key nằm ở proxy). Để trống = gọi thẳng provider.
+                </Text>
+              </View>
+            )}
+
+            <Text style={styles.warning}>
+              ⚠️ API key lưu trong tài khoản của bạn trên Firebase. Đừng chia sẻ tài khoản và đừng commit key vào GitHub.
+            </Text>
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  overlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    justifyContent: 'flex-end',
+  },
+  container: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    maxHeight: '90%',
+    paddingHorizontal: 16,
+    paddingTop: 16,
+    paddingBottom: 24,
+  },
+  header: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  title: { fontSize: 18, fontWeight: 'bold', color: '#333333' },
+  closeBtn: { padding: 6 },
+  closeBtnText: { fontSize: 20, color: '#888888', fontWeight: 'bold' },
+  hint: { fontSize: 12, color: '#777777', marginBottom: 12, lineHeight: 17 },
+  label: { fontSize: 13, fontWeight: '700', color: '#333333', marginTop: 10, marginBottom: 6 },
+  sublabel: { fontSize: 11, color: '#999999', marginTop: 4, lineHeight: 15 },
+  input: {
+    backgroundColor: '#F1F3F5',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    fontSize: 14,
+    color: '#333333',
+  },
+  multiline: { minHeight: 80, textAlignVertical: 'top' },
+  keyRow: { flexDirection: 'row', alignItems: 'center' },
+  keyInput: { flex: 1 },
+  eyeBtn: { paddingHorizontal: 10, paddingVertical: 8 },
+  eyeText: { fontSize: 18 },
+  secondaryBtn: {
+    marginTop: 12,
+    backgroundColor: '#FFEAEA',
+    borderRadius: 12,
+    paddingVertical: 10,
+    alignItems: 'center',
+  },
+  secondaryBtnText: { color: '#FF4B4B', fontWeight: 'bold', fontSize: 13 },
+  btnDisabled: { opacity: 0.6 },
+  modelList: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginTop: 10,
+    maxHeight: 160,
+    overflow: 'hidden',
+  },
+  modelChip: {
+    backgroundColor: '#F1F3F5',
+    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    marginRight: 6,
+    marginBottom: 6,
+  },
+  modelChipActive: { backgroundColor: '#FF4B4B' },
+  modelChipText: { fontSize: 11, color: '#555555' },
+  modelChipTextActive: { color: '#FFFFFF', fontWeight: 'bold' },
+  rowBtns: { flexDirection: 'row', marginTop: 16 },
+  testBtn: {
+    flex: 1,
+    backgroundColor: '#FFF',
+    borderWidth: 1.5,
+    borderColor: '#FF4B4B',
+    borderRadius: 12,
+    paddingVertical: 11,
+    alignItems: 'center',
+    marginRight: 8,
+  },
+  testBtnText: { color: '#FF4B4B', fontWeight: 'bold', fontSize: 13 },
+  saveBtn: {
+    flex: 1,
+    backgroundColor: '#FF4B4B',
+    borderRadius: 12,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  saveBtnText: { color: '#FFFFFF', fontWeight: 'bold', fontSize: 13 },
+  advancedToggle: { marginTop: 16, paddingVertical: 6 },
+  advancedToggleText: { color: '#888888', fontSize: 12, fontWeight: '600' },
+  warning: {
+    marginTop: 16,
+    fontSize: 11,
+    color: '#B25E00',
+    backgroundColor: '#FFF6E5',
+    borderRadius: 10,
+    padding: 10,
+    lineHeight: 16,
+  },
+});
+

@@ -1,51 +1,45 @@
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
+import { get, push, ref } from 'firebase/database';
+import { onAuthStateChanged } from 'firebase/auth';
+
 import { auth, db } from '../../firebase';
-import { ref, onChildAdded, push, get } from 'firebase/database';
 
+/**
+ * Chỉ "gieo" tin nhắn chào mừng cho phòng AI riêng của mỗi tài khoản.
+ *
+ * Việc gọi AI được xử lý trong ChatTab (nơi người dùng thực sự gửi tin),
+ * nên ở đây KHÔNG tự trả lời để tránh bot phản hồi trùng 2 lần.
+ */
 export function BotService() {
-  const counterRef = useRef<number>(1);
-  const currentUser = auth.currentUser;
-
   useEffect(() => {
-    // Nếu chưa đăng nhập thì không chạy listener
-    if (!currentUser) return;
+    let cancelled = false;
 
-    // 🔥 SỬA TẠI ĐÂY: Chỉ lắng nghe phòng chat riêng của User hiện tại
-    const botMessagesRef = ref(db, `messages/bot_${currentUser.uid}`);
-    const startTime = Date.now();
+    const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
+      if (!user || cancelled) return;
 
-    // Tự động tạo tin nhắn chào mừng nếu phòng bot cá nhân chưa có dữ liệu
-    get(botMessagesRef).then((snapshot) => {
-      if (!snapshot.exists()) {
-        push(botMessagesRef, {
-          text: 'Chào bạn! Mình là Test Bot 🤖. Hãy nhắn gì đó để test phản hồi 1 -> 10 nhé!',
-          createdAt: Date.now(),
-          isBot: true,
-        });
-      }
-    });
+      const roomRef = ref(db, `messages/bot_${user.uid}`);
 
-    const unsubscribe = onChildAdded(botMessagesRef, (snapshot) => {
-      const data = snapshot.val();
-      if (!data) return;
-
-      // Phản hồi nếu là tin nhắn mới và không phải do Bot gửi
-      if (!data.isBot && data.createdAt >= startTime) {
-        const currentNum = counterRef.current;
-        counterRef.current = currentNum >= 10 ? 1 : currentNum + 1;
-
-        setTimeout(() => {
-          push(botMessagesRef, {
-            text: `🤖 [Test Bot]: ${currentNum}`,
+      (async () => {
+        try {
+          const snapshot = await get(roomRef);
+          if (cancelled || snapshot.exists()) return;
+          await push(roomRef, {
+            text:
+              'Chào bạn! Mình là trợ lý AI 🤖. Bấm ⚙️ ở góc phải để nhập Base URL, API key và Model ID, sau đó nhắn thử nhé!',
             createdAt: Date.now(),
             isBot: true,
           });
-        }, 500);
-      }
+        } catch {
+          // offline hoặc bị rules chặn -> bỏ qua
+        }
+      })();
     });
 
-    return () => unsubscribe();
-  }, [currentUser]);
+    return () => {
+      cancelled = true;
+      unsubscribeAuth();
+    };
+  }, []);
 
   return null;
 }
