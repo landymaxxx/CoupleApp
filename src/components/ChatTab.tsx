@@ -229,11 +229,11 @@ export default function ChatTab({ targetUser, onClearTarget, onToggleDetail }: C
 
     if (!isConfigReady(aiConfig)) {
       Alert.alert(
-        'Chưa cấu hình AI',
-        'Mở ⚙️ ở góc phải để nhập Base URL, API key và Model ID.',
+        'Chưa có cấu hình AI',
+        'Cấu hình AI dùng chung chưa được thiết lập.\n\nNhờ tài khoản Landy mở ⚙️ → nhập Base URL, API key, Model → bấm 💾 Lưu. Sau đó mọi tài khoản đều chat được ngay.',
         [
-          { text: 'Để sau', style: 'cancel' },
-          { text: 'Cấu hình ngay', onPress: () => setIsSettingsVisible(true) },
+          { text: 'Đóng', style: 'cancel' },
+          { text: 'Mở cấu hình', onPress: () => setIsSettingsVisible(true) },
         ]
       );
       return;

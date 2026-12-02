@@ -101,10 +101,40 @@ export function isConfigReady(cfg: AIConfig | null | undefined): boolean {
 
 
 /**
+ * Chuyển cấu hình riêng cũ (aiConfig/{uid}) lên node dùng chung.
+ *
+ * Chỉ tài khoản Landy làm được, và chỉ khi node dùng chung chưa tồn tại.
+ */
+export async function migrateLegacyConfigToShared(): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user) return false;
+
+  try {
+    const sharedSnap = await get(ref(db, SHARED_CONFIG_PATH));
+    if (sharedSnap.exists()) return false;
+    if (!(await isAIAdmin())) return false;
+
+    const legacySnap = await get(ref(db, `aiConfig/${user.uid}`));
+    if (!legacySnap.exists()) return false;
+
+    const legacy = (legacySnap.val() || {}) as Record<string, unknown>;
+    await set(ref(db, SHARED_CONFIG_PATH), {
+      ...EMPTY_AI_CONFIG,
+      ...legacy,
+      ownerUid: user.uid,
+      updatedAt: Date.now(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Đọc cấu hình AI.
  *
- * Thứ tự: node dùng chung (`aiConfig/shared`) -> cấu hình riêng cũ (tương thích
- * ngược) -> cache trên máy (dùng được offline).
+ * Thứ tự: node dùng chung (`aiConfig/shared`) -> tự chuyển từ cấu hình riêng cũ
+ * -> cache trên máy (dùng được offline).
  */
 export async function loadAIConfig(): Promise<AIConfig | null> {
   const user = auth.currentUser;
@@ -119,7 +149,13 @@ export async function loadAIConfig(): Promise<AIConfig | null> {
   }
 
   try {
-    const snap = await get(ref(db, SHARED_CONFIG_PATH));
+    let snap = await get(ref(db, SHARED_CONFIG_PATH));
+
+    // Chưa có node dùng chung -> thử chuyển cấu hình riêng của Landy lên
+    if (!snap.exists() && (await migrateLegacyConfigToShared())) {
+      snap = await get(ref(db, SHARED_CONFIG_PATH));
+    }
+
     if (snap.exists()) {
       const shared = { ...EMPTY_AI_CONFIG, ...snap.val() } as AIConfig;
       try {
@@ -133,6 +169,7 @@ export async function loadAIConfig(): Promise<AIConfig | null> {
     // offline hoặc rules chặn -> thử tiếp
   }
 
+  // Tương thích ngược: cấu hình riêng của chính tài khoản này
   try {
     const snap = await get(ref(db, `aiConfig/${user.uid}`));
     if (snap.exists()) {
@@ -216,6 +253,19 @@ export async function saveAIConfig(cfg: AIConfig): Promise<AIConfig> {
   };
 
   await set(ref(db, SHARED_CONFIG_PATH), payload);
+
+  // Xác nhận đã ghi thật sự lên Firebase (phát hiện sớm nếu rules chặn)
+  try {
+    const check = await get(ref(db, SHARED_CONFIG_PATH));
+    if (!check.exists()) {
+      throw new Error(
+        'Firebase không lưu được cấu hình dùng chung (aiConfig/shared). Kiểm tra Realtime Database rules.'
+      );
+    }
+  } catch (error: any) {
+    if (String(error?.message || '').includes('Firebase không lưu được')) throw error;
+    // không đọc lại được -> vẫn coi như đã lưu
+  }
 
   try {
     await AsyncStorage.setItem(cacheKey(user.uid), JSON.stringify(payload));
