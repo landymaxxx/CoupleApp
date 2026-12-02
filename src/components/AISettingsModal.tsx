@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -40,9 +40,16 @@ export default function AISettingsModal({ visible, onClose }: AISettingsModalPro
   const [showKey, setShowKey] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [models, setModels] = useState<string[]>([]);
+  const [modelQuery, setModelQuery] = useState('');
   const [loadingModels, setLoadingModels] = useState(false);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const filteredModels = useMemo(() => {
+    const q = modelQuery.trim().toLowerCase();
+    if (!q) return models;
+    return models.filter((id) => id.toLowerCase().includes(q));
+  }, [models, modelQuery]);
 
   const buildConfig = (): AIConfig => ({
     baseUrl: normalizeBaseUrl(baseUrl),
@@ -197,18 +204,56 @@ export default function AISettingsModal({ visible, onClose }: AISettingsModalPro
             </TouchableOpacity>
 
             {models.length > 0 && (
-              <View style={styles.modelList}>
-                {models.slice(0, 60).map((id) => (
+              <View style={styles.modelBox}>
+                <View style={styles.modelBoxHeader}>
+                  <Text style={styles.modelCount}>
+                    {filteredModels.length}/{models.length} model — chọn 1
+                  </Text>
                   <TouchableOpacity
-                    key={id}
-                    style={[styles.modelChip, id === model && styles.modelChipActive]}
-                    onPress={() => setModel(id)}
+                    onPress={() => {
+                      setModels([]);
+                      setModelQuery('');
+                    }}
                   >
-                    <Text style={[styles.modelChipText, id === model && styles.modelChipTextActive]}>
-                      {id}
-                    </Text>
+                    <Text style={styles.modelClose}>✕</Text>
                   </TouchableOpacity>
-                ))}
+                </View>
+
+                <TextInput
+                  style={[styles.input, styles.modelSearch]}
+                  placeholder="Tìm model..."
+                  placeholderTextColor="#AAA"
+                  value={modelQuery}
+                  onChangeText={setModelQuery}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+
+                <ScrollView
+                  style={styles.modelScroll}
+                  nestedScrollEnabled
+                  keyboardShouldPersistTaps="handled"
+                >
+                  {filteredModels.map((id) => (
+                    <TouchableOpacity
+                      key={id}
+                      style={[styles.modelRow, id === model && styles.modelRowActive]}
+                      onPress={() => setModel(id)}
+                    >
+                      <Text
+                        style={[styles.modelRowText, id === model && styles.modelRowTextActive]}
+                        numberOfLines={1}
+                      >
+                        {id}
+                      </Text>
+                      {id === model && <Text style={styles.modelRowCheck}>✓</Text>}
+                    </TouchableOpacity>
+                  ))}
+
+                  {filteredModels.length === 0 && (
+                    <Text style={styles.modelEmpty}>Không có model khớp &quot;{modelQuery}&quot;</Text>
+                  )}
+                </ScrollView>
               </View>
             )}
 
@@ -332,24 +377,36 @@ const styles = StyleSheet.create({
   },
   secondaryBtnText: { color: '#FF4B4B', fontWeight: 'bold', fontSize: 13 },
   btnDisabled: { opacity: 0.6 },
-  modelList: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
+  modelBox: {
     marginTop: 10,
-    maxHeight: 160,
-    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: '#EEEEEE',
+    borderRadius: 12,
+    padding: 8,
   },
-  modelChip: {
-    backgroundColor: '#F1F3F5',
-    borderRadius: 14,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    marginRight: 6,
+  modelBoxHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
     marginBottom: 6,
   },
-  modelChipActive: { backgroundColor: '#FF4B4B' },
-  modelChipText: { fontSize: 11, color: '#555555' },
-  modelChipTextActive: { color: '#FFFFFF', fontWeight: 'bold' },
+  modelCount: { fontSize: 11, color: '#666666', fontWeight: '600' },
+  modelClose: { fontSize: 14, color: '#999999', paddingHorizontal: 6 },
+  modelSearch: { paddingVertical: 7, fontSize: 12, marginBottom: 6 },
+  modelScroll: { maxHeight: 220 },
+  modelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+  },
+  modelRowActive: { backgroundColor: '#FF4B4B' },
+  modelRowText: { fontSize: 12, color: '#333333', flex: 1 },
+  modelRowTextActive: { color: '#FFFFFF', fontWeight: 'bold' },
+  modelRowCheck: { color: '#FFFFFF', fontWeight: 'bold', marginLeft: 6 },
+  modelEmpty: { fontSize: 12, color: '#999999', padding: 8 },
   rowBtns: { flexDirection: 'row', marginTop: 16 },
   testBtn: {
     flex: 1,
