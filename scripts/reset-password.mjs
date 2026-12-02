@@ -58,12 +58,17 @@ if (!listMode && newPassword.length < MIN_PASSWORD) {
 
 const serviceAccount = JSON.parse(readFileSync(KEY_PATH, 'utf8'));
 
-const adminModule = await import('firebase-admin');
-const admin = adminModule.default ?? adminModule;
+// firebase-admin v14 tách subpath: app + auth
+const { createRequire } = await import('node:module');
+const requireCjs = createRequire(import.meta.url);
+const { initializeApp, getApps, cert } = requireCjs('firebase-admin/app');
+const { getAuth } = requireCjs('firebase-admin/auth');
 
-if (!admin.apps.length) {
-  admin.initializeApp({ credential: admin.credential.cert(serviceAccount) });
+if (getApps().length === 0) {
+  initializeApp({ credential: cert(serviceAccount) });
 }
+
+const authClient = getAuth();
 
 const normalize = (value) => String(value || '').trim().toLowerCase();
 
@@ -72,7 +77,7 @@ async function listUsers() {
   let pageToken;
 
   do {
-    const page = await admin.auth().listUsers(1000, pageToken);
+    const page = await authClient.listUsers(1000, pageToken);
     page.users.forEach((user) => {
       const rawName = (user.email || '').replace('@' + EMAIL_DOMAIN, '') || '(không có email)';
       rows.push({
@@ -104,12 +109,12 @@ async function resetPassword(name, password) {
 
   let user;
   try {
-    user = await admin.auth().getUserByEmail(email);
+    user = await authClient.getUserByEmail(email);
   } catch {
     fail('Không tìm thấy tài khoản "' + name + '" (email nội bộ: ' + email + ').');
   }
 
-  await admin.auth().updateUser(user.uid, { password });
+  await authClient.updateUser(user.uid, { password });
 
   console.log('\n✅ Đã đổi mật khẩu cho "' + name + '".');
   console.log('   uid: ' + user.uid);
